@@ -29,6 +29,8 @@ PREDETERMINADO = {
     "semanas_asamblea": [],
     # Lunes de las semanas con visita del superintendente (reunión el `dia_visita`)
     "semanas_visita": [],
+    # Suplente anual del Conductor de La Atalaya en fin de semana ({lunes_iso: nombre})
+    "atalaya_suplente": {},
 }
 
 # Colores oscuros (texto blanco legible) para el encabezado de la imagen.
@@ -52,6 +54,8 @@ def _combinar(datos: dict) -> dict:
     limpieza = datos.get("limpieza")
     resultado["limpieza"] = {**PREDETERMINADO["limpieza"],
                              **(limpieza if isinstance(limpieza, dict) else {})}
+    suplentes = datos.get("atalaya_suplente")
+    resultado["atalaya_suplente"] = dict(suplentes) if isinstance(suplentes, dict) else {}
     return resultado
 
 

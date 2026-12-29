@@ -364,6 +364,50 @@ def test_api_personal(cliente):
     assert cliente.get("/catalogo").status_code == 200
 
 
+def test_actualizar_y_cambiar_foto_catalogo(cliente, entorno):
+    """Permite cambiar/actualizar fotos desde tarjeta y modal con validación de base64."""
+    import base64
+
+    html = cliente.get("/catalogo").get_data(as_text=True)
+    for marcador in ("modal-foto", "foto-canvas", "foto-zoom",
+                     "abrirEditorFotoTarjeta", "guardarFotoAjustada"):
+        assert marcador in html
+
+    # PNG válido mínimo (1x1 px)
+    png_b64 = "data:image/png;base64," + base64.b64encode(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    ).decode("ascii")
+
+    # Errores controlados
+    assert cliente.post("/api/personal/foto", json={"nombre": " ", "foto_b64": png_b64}).status_code == 400
+    assert cliente.post("/api/personal/foto", json={"nombre": "Nadie", "foto_b64": png_b64}).status_code == 404
+    assert cliente.post("/api/personal/foto", json={"nombre": "Hermana 01", "foto_b64": ""}).status_code == 400
+    assert cliente.post("/api/personal/foto", json={"nombre": "Hermana 01", "foto_b64": "data:image/png;base64,!!!"}).status_code == 400
+
+    # Cambio directo desde tarjeta (/api/personal/foto)
+    r = cliente.post("/api/personal/foto", json={"nombre": "Hermana 01", "foto_b64": png_b64})
+    assert r.status_code == 200
+    data = r.get_json()
+    assert data["ok"] and data["foto_path"] == "Hermana 01.png" and data["foto"].startswith("data:image/png;base64,")
+    assert (app_mod.FOTOS_DIR / "Hermana 01.png").exists()
+    p = next(x for x in db.listar_personas() if x["nombre"] == "Hermana 01")
+    assert p["foto_path"] == "Hermana 01.png"
+    assert "data:image/png;base64," in cliente.get("/catalogo").get_data(as_text=True)
+
+    # Actualización conjunta de datos + foto (/api/personal/actualizar)
+    jpg_b64 = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0TEST").decode("ascii")
+    r2 = cliente.post("/api/personal/actualizar", json={
+        "nombre": "Hermana 01", "genero": "M", "roles": ["Trigo", "Ayudante"],
+        "ausencias": "04/11", "foto_b64": jpg_b64,
+    })
+    assert r2.status_code == 200 and r2.get_json()["ok"]
+    p2 = next(x for x in db.listar_personas() if x["nombre"] == "Hermana 01")
+    assert p2["foto_path"] == "Hermana 01.jpg" and p2["ausencias"] == "04/11"
+    assert (app_mod.FOTOS_DIR / "Hermana 01.jpg").exists()
+
+
 def test_api_config_y_disponibilidad(cliente):
     assert config.leer()["mostrar_limpieza"] is True
     cliente.post("/api/config", json={"mostrar_limpieza": False})
@@ -875,6 +919,57 @@ def test_candado_excepciones_y_guardado_fuera_de_rol(cliente):
     impresion = Environment(loader=FileSystemLoader(str(RAIZ / "templates"))) \
         .get_template("programa.html").render(**ctx)
     assert "H2" in impresion or "PROGRAMA" in impresion
+
+
+def test_atalaya_suplente_excepcion_anual(cliente, entorno):
+    """La fila Conductor Atalaya solo aparece si hay suplente y excluye a titular y suplente en FDS."""
+    import audit
+
+    # Sin suplente: ni editor ni renderer muestran la fila
+    html_sin = cliente.get("/editar?mes=2026-11").get_data(as_text=True)
+    assert "modal-atalaya" in html_sin
+    assert "Conductor Atalaya" not in html_sin.split("<script")[0]
+    ctx_sin = renderer._normalizar(app_mod._estado["programa"], {}, mostrar_limpieza=True)
+    assert not any(f["etiqueta"] == "Conductor Atalaya" for f in ctx_sin["filas"])
+
+    # Validación de semana inválida
+    assert cliente.post("/api/atalaya", json={"semana": "x", "nombre": "Anciano 05"}).status_code == 400
+
+    # Configurar suplente para la semana 2 (2026-11-09)
+    r = cliente.post("/api/atalaya", json={"semana": "2026-11-09", "nombre": "Anciano 05"})
+    assert r.status_code == 200 and r.get_json()["ok"]
+    assert config.leer()["atalaya_suplente"] == {"2026-11-09": "Anciano 05"}
+
+    # Editor y plantilla de impresión muestran la fila solo con Anciano 05 en semana 2
+    html_con = cliente.get("/editar?mes=2026-11").get_data(as_text=True)
+    assert "Conductor Atalaya" in html_con
+    prog = assignator.generar_programa("2026-11")
+    sem2 = prog["semanas"][1]
+    assert sem2["asignaciones"]["fin_de_semana"]["atalaya"] == ["Anciano 05"]
+    fds_log_sem2 = [
+        n for k in ("presidente", "camara", "zoom", "acomodadores")
+        for n in sem2["asignaciones"]["fin_de_semana"][k]
+    ]
+    assert "Anciano 05" not in fds_log_sem2       # suplente fuera de logística FDS
+    assert "Anciano 01" not in fds_log_sem2       # titular sigue fuera de logística FDS
+    assert any(f["rol"] == "Conductor_Atalaya" and f["nombre"] == "Anciano 05"
+               for f in assignator.filas_historial(prog))
+
+    # Auditoría pasa con 0 errores
+    aud = audit.Auditoria(prog, audit.cargar_personal())
+    aud.run()
+    assert not aud.errores, aud.errores
+
+    ctx_con = renderer._normalizar(prog, {}, mostrar_limpieza=True)
+    fila_at = next(f for f in ctx_con["filas"] if f["etiqueta"] == "Conductor Atalaya")
+    assert fila_at["celdas"][0][0].get("sin_parte") is True
+    assert fila_at["celdas"][1][0]["nombre"] == "Anciano 05"
+
+    # Quitar suplente oculta la fila nuevamente
+    r_off = cliente.post("/api/atalaya", json={"semana": "2026-11-09", "nombre": ""})
+    assert r_off.status_code == 200 and config.leer()["atalaya_suplente"] == {}
+    ctx_off = renderer._normalizar(app_mod._estado["programa"], {}, mostrar_limpieza=True)
+    assert not any(f["etiqueta"] == "Conductor Atalaya" for f in ctx_off["filas"])
 
 
 # ─────────────────────────────────────────────────────────────────────────────

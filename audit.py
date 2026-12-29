@@ -120,6 +120,9 @@ def extraer_semana(asignaciones: dict) -> dict:
         fds.append((nombre, "Acomodador"))
     for nombre in asignaciones.get("fin_de_semana", {}).get("presidente", []):
         fds.append((nombre, "Presidente_FDS"))
+    for nombre in asignaciones.get("fin_de_semana", {}).get("atalaya", []):
+        if nombre:
+            fds.append((nombre, "Conductor_Atalaya"))
 
     return {
         "entre_semana": entre,
@@ -278,7 +281,7 @@ class Auditoria:
     def _r4_conductor_atalaya(self, rango: str, fd: list[tuple]) -> None:
         errores: list[tuple[str, str]] = []
         for nombre, rol in fd:
-            if not nombre:
+            if not nombre or rol == "Conductor_Atalaya":
                 continue
             info = self.personal.get(nombre, {})
             if "Conductor_Atalaya" in info.get("roles", set()):
@@ -375,7 +378,9 @@ class Auditoria:
                 continue
             if not info.get("activo", True):
                 errores.append((nombre, f"Está INACTIVO pero asignado a '{rol}'"))
-            if rol and rol not in info.get("roles", set()):
+            # Excepción anual: el suplente de Atalaya puede ser un anciano/hermano
+            # activo que no tenga ese rol permanente en su catálogo.
+            if rol and rol != "Conductor_Atalaya" and rol not in info.get("roles", set()):
                 errores.append((nombre, f"No tiene el rol '{rol}' en su catálogo"))
 
         if errores:

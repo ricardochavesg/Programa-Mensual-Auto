@@ -430,6 +430,9 @@ class Assignator:
             "fin_de_semana": {k: [None] * n for k, _, _, n in LOGISTICA},
             "limpieza":      limpieza.calcular(db.lunes_de(inicio) if inicio else None),
         }
+        suplente_atalaya = str(semana.get("atalaya_suplente") or "").strip()
+        if suplente_atalaya and not semana.get("asamblea"):
+            resultado["fin_de_semana"]["atalaya"] = [suplente_atalaya]
         for parte in partes.get("maestros", []):
             tipo = parte.get("tipo", "Individual")
             titulo = parte.get("titulo", "")
@@ -607,6 +610,17 @@ class Assignator:
 
         # Fase 2 ES: logística
         self._ejecutar_mrv(tareas_log_es)
+
+        # Excepción anual: suplente del Conductor de La Atalaya en FDS
+        # (el titular sigue fuera de FDS; el suplente también queda excluido)
+        suplente_atalaya = str(semana.get("atalaya_suplente") or "").strip()
+        if suplente_atalaya:
+            self._usados[FDS].add(suplente_atalaya)
+            self._usos_semana[FDS][suplente_atalaya] += 1
+            p_sup = self._por_nombre.get(suplente_atalaya)
+            if p_sup is not None:
+                p_sup.mes[FDS] += 1
+                p_sup.mes_partes[FDS] += 1
 
         # Fase 1 y 2 FDS (pool independiente)
         self._ejecutar_mrv(tareas_partes_fds)
@@ -1095,6 +1109,8 @@ def filas_historial(programa: dict) -> list[dict]:
                 add(ES, f_es, "entre_semana", rol_es, nombre)
             for nombre in asig.get("fin_de_semana", {}).get(clave, []):
                 add(FDS, f_fds, "fin_de_semana", rol_fds, nombre)
+        for nombre in asig.get("fin_de_semana", {}).get("atalaya", []):
+            add(FDS, f_fds, "fin_de_semana", "Conductor_Atalaya", nombre)
     return filas
 
 
@@ -1148,10 +1164,15 @@ def generar_programa(mes: Optional[str] = None) -> dict:
                       for s in semanas if s.get("fecha_inicio"))
     cfg = config.leer()
     asambleas, visitas = set(cfg["semanas_asamblea"]), set(cfg["semanas_visita"])
+    suplentes = cfg.get("atalaya_suplente") or {}
     for s in semanas:
         lunes = db.lunes_de(s["fecha_inicio"]) if s.get("fecha_inicio") else None
         s["asamblea"] = bool(lunes) and lunes.isoformat() in asambleas
         s["visita"]   = bool(lunes) and lunes.isoformat() in visitas
+        s["atalaya_suplente"] = (
+            "" if (not lunes or s["asamblea"])
+            else str(suplentes.get(lunes.isoformat(), "")).strip()
+        )
         if s["visita"]:
             # Visita del superintendente: la reunión de entre semana pasa al martes
             s["fecha_reunion"] = weekly_parser.calcular_dia_reunion(lunes, visita=True)

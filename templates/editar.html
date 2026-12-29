@@ -121,6 +121,11 @@
             title="Bloqueado: solo muestra personas con el rol de cada parte. Haz clic para permitir excepciones.">
       🔒 Solo roles
     </button>
+    <button type="button" onclick="abrirModal('modal-atalaya')"
+            class="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-sm font-semibold hover:bg-amber-100 transition"
+            title="Excepción anual: asignar un suplente al Estudio de La Atalaya solo en la semana indicada">
+      📖 Atalaya suplente
+    </button>
     <button type="button" onclick="abrirModal('modal-especial')"
             class="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-700 text-sm font-semibold hover:bg-emerald-100 transition">
       ✨ Limpieza especial
@@ -134,6 +139,41 @@
              onchange="toggleLimpieza(this.checked)" class="w-4 h-4 accent-emerald-600">
       🧹 Incluir filas de limpieza
     </label>
+  </div>
+</div>
+
+<!-- Modal: excepción anual de Conductor de La Atalaya suplente -->
+<div id="modal-atalaya" class="modal hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+     onclick="if (event.target === this) cerrarModal(this.id)">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
+    <h2 class="font-black text-lg text-slate-800 mb-1">📖 Atalaya suplente</h2>
+    <p class="text-sm text-slate-500 mb-4">
+      Solo aparece en el programa cuando hay un suplente asignado. Esa semana el titular
+      y el suplente quedan ambos fuera de la logística de fin de semana.
+    </p>
+    <label class="block text-sm font-semibold text-slate-700 mb-1">Semana (fin de semana)</label>
+    <select id="atalaya-semana" onchange="cargarSuplenteActual()"
+            class="w-full mb-3 px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white">
+      {% for s in atalaya_semanas %}
+      <option value="{{ s.lunes }}" data-suplente="{{ s.suplente }}">
+        {{ s.fecha_fds }}{% if s.suplente %} — {{ s.suplente }}{% endif %}
+      </option>
+      {% endfor %}
+    </select>
+    <label class="block text-sm font-semibold text-slate-700 mb-1">Conductor suplente</label>
+    <select id="atalaya-persona"
+            class="w-full mb-2 px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"></select>
+    <label class="flex items-center gap-2 text-xs text-slate-600 mb-5 cursor-pointer select-none">
+      <input type="checkbox" id="atalaya-todos" onchange="poblarSelectAtalaya()"
+             class="w-4 h-4 accent-amber-600">
+      🔓 Mostrar todos (excepción)
+    </label>
+    <div class="flex justify-end gap-2">
+      <button type="button" onclick="cerrarModal('modal-atalaya')"
+              class="px-4 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50">Cancelar</button>
+      <button type="button" onclick="guardarAtalayaSuplente()" id="btn-guardar-atalaya"
+              class="px-4 py-2 rounded-lg bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700">Guardar y aplicar</button>
+    </div>
   </div>
 </div>
 
@@ -1278,6 +1318,55 @@ function abrirModal(id) {
   if (id === 'modal-grupos') {
     document.getElementById('grupos-error').classList.add('hidden');
     sincronizarControlesGrupos();
+  }
+  if (id === 'modal-atalaya') {
+    cargarSuplenteActual();
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ATALAYA SUPLENTE (excepción anual en fin de semana)
+═══════════════════════════════════════════════════════════════ */
+function poblarSelectAtalaya(valorFijo) {
+  const sel = document.getElementById('atalaya-persona');
+  const todos = document.getElementById('atalaya-todos').checked;
+  const optSem = document.getElementById('atalaya-semana').selectedOptions[0];
+  const actual = valorFijo !== undefined ? valorFijo : (sel.value || optSem?.dataset.suplente || '');
+
+  let lista = PERSONAL.filter(p => todos || (p.activo !== false && (p.roles.includes('Libro') || p.roles.includes('Conductor_Atalaya'))));
+  if (actual && !lista.some(p => p.nombre === actual)) {
+    const extra = PERSONAL_MAP[actual];
+    if (extra) lista = [extra, ...lista];
+  }
+  lista = lista.slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
+
+  sel.innerHTML = '<option value="">— Titular normal (sin suplente) —</option>' +
+    lista.map(p => {
+      const esc = p.nombre.replace(/"/g, '&quot;');
+      return `<option value="${esc}" ${p.nombre === actual ? 'selected' : ''}>${p.nombre}</option>`;
+    }).join('');
+}
+
+function cargarSuplenteActual() {
+  const optSem = document.getElementById('atalaya-semana').selectedOptions[0];
+  const sup = optSem?.dataset.suplente || '';
+  poblarSelectAtalaya(sup);
+}
+
+async function guardarAtalayaSuplente() {
+  const semana = document.getElementById('atalaya-semana').value;
+  const nombre = document.getElementById('atalaya-persona').value;
+  if (!semana) return;
+  const btn = document.getElementById('btn-guardar-atalaya');
+  btn.disabled = true;
+  try {
+    await guardarYRecargar(() => fetch('/api/atalaya', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ semana, nombre }),
+    }));
+  } catch (e) {
+    alert('No se pudo guardar el suplente de La Atalaya: ' + e.message);
+    btn.disabled = false;
   }
 }
 function cerrarModal(id) { document.getElementById(id).classList.add('hidden'); }

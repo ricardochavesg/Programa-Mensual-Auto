@@ -228,6 +228,16 @@ def actualizar_persona(nombre: str, genero: str, roles: list[str], ausencias: st
         return cur.rowcount > 0
 
 
+def actualizar_foto(nombre: str, foto_path: str) -> bool:
+    """Actualiza el archivo de foto asociado a una persona."""
+    with conectar() as con:
+        cur = con.execute(
+            "UPDATE personas SET foto_path = ? WHERE nombre = ?",
+            (foto_path, nombre),
+        )
+        return cur.rowcount > 0
+
+
 def asignar_matrimonio(nombre_a: str, conyuge: str) -> None:
     """
     Vincula o desvincula a nombre_a con conyuge.

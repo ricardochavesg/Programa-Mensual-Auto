@@ -59,18 +59,28 @@
        data-roles="{{ p.roles|join(',') }}"
        data-matrimonio="{{ p.matrimonio_id if p.matrimonio_id is not none else '' }}"
        data-ausencias="{{ p.ausencias }}"
-       data-activo="{{ 'true' if p.activo else 'false' }}">
+       data-activo="{{ 'true' if p.activo else 'false' }}"
+       data-iniciales="{{ p.iniciales }}"
+       data-color="{{ p.color }}">
 
-    <!-- Foto circular -->
-    <div class="w-20 h-20 rounded-full overflow-hidden border-4 border-slate-100 shadow
-                flex items-center justify-center font-black text-xl text-white flex-shrink-0"
-         style="{% if p.foto %}background:#e2e8f0{% else %}background:{{ p.color }}{% endif %}">
+    <!-- Foto circular (clic para cambiar o ajustar) -->
+    <button type="button"
+            onclick="abrirEditorFotoTarjeta(this.closest('.persona-card'))"
+            title="Cambiar o ajustar foto"
+            class="card-foto-btn relative w-20 h-20 rounded-full overflow-hidden border-4 border-slate-100 shadow
+                   flex items-center justify-center font-black text-xl text-white flex-shrink-0
+                   group focus:outline-none focus:ring-2 focus:ring-blue-400 cursor-pointer"
+            style="{% if p.foto %}background:#e2e8f0{% else %}background:{{ p.color }}{% endif %}">
       {% if p.foto %}
         <img src="{{ p.foto }}" alt="{{ p.iniciales }}" class="w-full h-full object-cover">
       {% else %}
-        {{ p.iniciales }}
+        <span class="select-none">{{ p.iniciales }}</span>
       {% endif %}
-    </div>
+      <span class="absolute inset-0 bg-black/45 text-white text-[10px] font-bold flex items-center justify-center
+                   opacity-0 group-hover:opacity-100 transition select-none">
+        📷 Foto
+      </span>
+    </button>
 
     <!-- Nombre -->
     <span class="font-bold text-slate-800 text-center text-sm leading-tight">{{ p.nombre }}</span>
@@ -230,30 +240,37 @@
         </p>
       </div>
 
-      <!-- Sección foto (solo modo añadir) -->
-      <div id="modal-foto-section" class="mb-4 hidden">
+      <!-- Sección foto (disponible al añadir y editar) -->
+      <div id="modal-foto-section" class="mb-4">
         <label class="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">
-          Foto <span class="text-slate-400 font-normal">(opcional)</span>
+          Foto <span class="text-slate-400 font-normal">(opcional · con ajuste circular)</span>
         </label>
         <div class="flex items-center gap-4">
           <div id="foto-preview-circle"
                class="w-16 h-16 rounded-full border-2 border-dashed border-slate-300
-                      flex items-center justify-center text-slate-400 overflow-hidden flex-shrink-0">
+                      flex items-center justify-center text-slate-400 font-black overflow-hidden flex-shrink-0">
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
                     d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/>
             </svg>
           </div>
-          <label class="flex-1 cursor-pointer">
-            <span class="block px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-500
-                         hover:bg-slate-50 transition text-center">
-              Seleccionar imagen...
-            </span>
-            <input type="file" id="modal-foto-input" accept="image/*"
-                   class="hidden" onchange="previsualizarFoto(this)">
-          </label>
+          <div class="flex-1 flex flex-col gap-1.5">
+            <label class="cursor-pointer">
+              <span class="block px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-slate-600
+                           hover:bg-slate-50 transition text-center">
+                📁 Elegir imagen...
+              </span>
+              <input type="file" id="modal-foto-input" accept="image/*"
+                     class="hidden" onchange="previsualizarFoto(this)">
+            </label>
+            <button type="button" id="btn-ajustar-foto" onclick="ajustarFotoActualModal()"
+                    class="hidden px-3 py-1.5 border border-blue-200 bg-blue-50 rounded-lg text-xs font-semibold
+                           text-blue-700 hover:bg-blue-100 transition text-center">
+              🎯 Ajustar encuadre
+            </button>
+          </div>
         </div>
-        <p class="text-xs text-slate-400 mt-1">JPG, PNG o WEBP. Se guardará en la carpeta fotos/</p>
+        <p class="text-xs text-slate-400 mt-1">JPG, PNG o WEBP. Puedes mover, hacer zoom y girar antes de guardar.</p>
       </div>
 
       <!-- Mensaje de error/éxito -->
@@ -280,11 +297,87 @@
 
 
 <!-- ═══════════════════════════════════════════════════════════════
+     MODAL: AJUSTAR / RECORTAR FOTO CIRCULAR
+═══════════════════════════════════════════════════════════════ -->
+<div id="modal-foto"
+     class="hidden fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4"
+     onclick="if(event.target===this) cerrarModalFoto()">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6">
+    <div class="flex items-center justify-between mb-3">
+      <div>
+        <h2 id="foto-modal-title" class="text-lg font-black text-slate-800">Ajustar foto</h2>
+        <p class="text-xs text-slate-500">Arrastra para encuadrar · usa la rueda o el control para zoom</p>
+      </div>
+      <button type="button" onclick="cerrarModalFoto()"
+              class="w-8 h-8 flex items-center justify-center rounded-full hover:bg-slate-100 text-slate-400 hover:text-slate-700">
+        ×
+      </button>
+    </div>
+
+    <div class="flex justify-center mb-4">
+      <div class="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-900 select-none">
+        <canvas id="foto-canvas" width="260" height="260"
+                style="width:260px;height:260px;touch-action:none;cursor:grab"></canvas>
+        <div id="foto-canvas-vacio"
+             class="hidden absolute inset-0 flex flex-col items-center justify-center text-slate-300 text-xs text-center px-6 pointer-events-none">
+          <span class="text-3xl mb-2">📷</span>
+          <span>Elige una foto para empezar a ajustarla</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Controles de zoom -->
+    <div class="mb-3">
+      <div class="flex justify-between text-xs font-semibold text-slate-600 mb-1">
+        <span>Zoom</span>
+        <span id="foto-zoom-label">100%</span>
+      </div>
+      <input id="foto-zoom" type="range" min="1" max="3.5" step="0.02" value="1"
+             oninput="cambiarZoomFoto(this.value)"
+             class="w-full accent-blue-600 cursor-pointer">
+    </div>
+
+    <!-- Acciones rápidas -->
+    <div class="flex flex-wrap gap-2 mb-4">
+      <label class="flex-1 cursor-pointer">
+        <span class="block px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600
+                     hover:bg-slate-50 text-center transition">
+          📁 Elegir otra foto
+        </span>
+        <input type="file" id="foto-crop-input" accept="image/*"
+               class="hidden" onchange="cargarArchivoEnCropper(this)">
+      </label>
+      <button type="button" onclick="girarFoto(90)"
+              class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition"
+              title="Girar 90°">↻ Girar</button>
+      <button type="button" onclick="restablecerCrop()"
+              class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition"
+              title="Centrar y restablecer">↺ Centrar</button>
+    </div>
+
+    <div id="foto-modal-msg" class="hidden mb-3 px-3 py-2 rounded-lg text-xs font-medium"></div>
+
+    <div class="flex justify-end gap-2">
+      <button type="button" onclick="cerrarModalFoto()"
+              class="px-4 py-2 rounded-lg border border-slate-200 text-sm font-semibold text-slate-600 hover:bg-slate-50 transition">
+        Cancelar
+      </button>
+      <button type="button" id="btn-guardar-foto" onclick="guardarFotoAjustada()"
+              class="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition disabled:opacity-50">
+        Guardar foto
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- ═══════════════════════════════════════════════════════════════
      JAVASCRIPT
 ═══════════════════════════════════════════════════════════════ -->
 <script>
 let _modoModal = 'editar';   // 'editar' | 'nuevo'
-let _fotob64   = '';         // base64 de la foto nueva
+let _fotob64   = '';         // base64 de la foto nueva o ajustada
+let _fotoActualModal = '';   // src actual de la foto en el modal de edición
 
 /* ─── Helper: poblar select de cónyuge ────────────────────── */
 function _poblarSelectConyuge(excluirNombre, conyugeActual) {
@@ -328,7 +421,13 @@ function abrirModalEditar(card) {
   document.getElementById('modal-nombre').value         = nombre;
   document.getElementById('modal-nombre').disabled      = true;
   document.getElementById('modal-ausencias').value      = ausencias;
-  document.getElementById('modal-foto-section').classList.add('hidden');
+  document.getElementById('modal-foto-section').classList.remove('hidden');
+  document.getElementById('modal-foto-input').value     = '';
+
+  // Mostrar foto actual en vista previa
+  const imgActual = card.querySelector('.card-foto-btn img');
+  _fotoActualModal = imgActual ? imgActual.src : '';
+  _pintarPreviewModal(_fotoActualModal, card.dataset.iniciales || '', card.dataset.color || '#64748b');
 
   // Género
   document.querySelectorAll('input[name="modal-genero"]').forEach(r => {
@@ -367,30 +466,304 @@ function abrirModalNuevo() {
   // Cónyuge (todas las personas disponibles, sin preselección)
   _poblarSelectConyuge('', '');
   // Reset foto
+  _fotoActualModal = '';
   document.getElementById('modal-foto-input').value = '';
-  const circle = document.getElementById('foto-preview-circle');
-  circle.innerHTML = `<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
-          d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/>
-  </svg>`;
-  circle.style.background = '';
+  _pintarPreviewModal('', '', '');
 
   _limpiarMsg();
   document.getElementById('modal-overlay').classList.remove('hidden');
   document.getElementById('modal-nombre').focus();
 }
 
-/* ─── Vista previa foto ────────────────────────────────────── */
+/* ─── Vista previa foto y ajustador circular ───────────────── */
+function _pintarPreviewModal(src, iniciales, color) {
+  const circle = document.getElementById('foto-preview-circle');
+  const btnAj  = document.getElementById('btn-ajustar-foto');
+  if (src) {
+    circle.innerHTML = `<img src="${src}" class="w-full h-full object-cover">`;
+    circle.style.background = '#e2e8f0';
+    circle.style.color = '#fff';
+    btnAj.classList.remove('hidden');
+  } else if (iniciales) {
+    circle.innerHTML = `<span class="text-base select-none">${iniciales}</span>`;
+    circle.style.background = color || '#64748b';
+    circle.style.color = '#fff';
+    btnAj.classList.add('hidden');
+  } else {
+    circle.innerHTML = `<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
+            d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+    </svg>`;
+    circle.style.background = '';
+    circle.style.color = '';
+    btnAj.classList.add('hidden');
+  }
+}
+
 function previsualizarFoto(input) {
   const file = input.files[0];
   if (!file) return;
   const reader = new FileReader();
   reader.onload = e => {
-    _fotob64 = e.target.result; // data URI completo
-    const circle = document.getElementById('foto-preview-circle');
-    circle.innerHTML = `<img src="${_fotob64}" class="w-full h-full object-cover">`;
+    abrirModalFoto({
+      modo: 'modal',
+      nombre: document.getElementById('modal-nombre').value.trim() || 'Nueva foto',
+      src: e.target.result,
+    });
   };
   reader.readAsDataURL(file);
+  input.value = '';
+}
+
+function ajustarFotoActualModal() {
+  const src = _fotob64 || _fotoActualModal;
+  if (!src) return;
+  abrirModalFoto({
+    modo: 'modal',
+    nombre: document.getElementById('modal-nombre').value.trim() || 'Foto',
+    src,
+  });
+}
+
+function abrirEditorFotoTarjeta(card) {
+  const img = card.querySelector('.card-foto-btn img');
+  abrirModalFoto({
+    modo: 'tarjeta',
+    nombre: card.dataset.nombre,
+    card,
+    src: img ? img.src : '',
+  });
+}
+
+/* ─── Estado y lógica del Canvas circular ─────────────────── */
+const CROP_VIEW = 260;
+const CROP_OUT  = 400;
+let _cropCtxTarget = null;   // { modo: 'modal'|'tarjeta', nombre, card? }
+let _cropImg  = null;
+let _cropZoom = 1;
+let _cropPanX = 0;
+let _cropPanY = 0;
+let _cropRot  = 0;
+let _cropArrastrando = false;
+let _cropLastX = 0;
+let _cropLastY = 0;
+
+function abrirModalFoto(target) {
+  _cropCtxTarget = target;
+  document.getElementById('foto-modal-title').textContent =
+    target.nombre ? `Foto: ${target.nombre}` : 'Ajustar foto';
+  document.getElementById('foto-crop-input').value = '';
+  _limpiarMsgFoto();
+  document.getElementById('modal-foto').classList.remove('hidden');
+
+  if (target.src) {
+    _cargarSrcEnCropper(target.src);
+  } else {
+    _cropImg = null;
+    document.getElementById('foto-canvas-vacio').classList.remove('hidden');
+    document.getElementById('btn-guardar-foto').disabled = true;
+    const canvas = document.getElementById('foto-canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, CROP_VIEW, CROP_VIEW);
+  }
+}
+
+function cerrarModalFoto() {
+  document.getElementById('modal-foto').classList.add('hidden');
+  _cropArrastrando = false;
+}
+
+function cargarArchivoEnCropper(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => _cargarSrcEnCropper(e.target.result);
+  reader.readAsDataURL(file);
+  input.value = '';
+}
+
+function _cargarSrcEnCropper(src) {
+  const img = new Image();
+  img.onload = () => {
+    _cropImg = img;
+    document.getElementById('foto-canvas-vacio').classList.add('hidden');
+    document.getElementById('btn-guardar-foto').disabled = false;
+    restablecerCrop();
+  };
+  img.onerror = () => _mostrarMsgFoto('No se pudo cargar esa imagen.', 'error');
+  img.src = src;
+}
+
+function _dimsRotadas() {
+  const girado = (_cropRot % 180) !== 0;
+  return {
+    iw: girado ? _cropImg.naturalHeight : _cropImg.naturalWidth,
+    ih: girado ? _cropImg.naturalWidth : _cropImg.naturalHeight,
+  };
+}
+
+function _limitarPan() {
+  if (!_cropImg) return;
+  const { iw, ih } = _dimsRotadas();
+  const baseScale = Math.max(CROP_VIEW / iw, CROP_VIEW / ih);
+  const maxX = Math.max(0, (iw * baseScale * _cropZoom - CROP_VIEW) / 2);
+  const maxY = Math.max(0, (ih * baseScale * _cropZoom - CROP_VIEW) / 2);
+  _cropPanX = Math.max(-maxX, Math.min(maxX, _cropPanX));
+  _cropPanY = Math.max(-maxY, Math.min(maxY, _cropPanY));
+}
+
+function _pintarCrop(ctx, size, conMascara) {
+  ctx.clearRect(0, 0, size, size);
+  if (!_cropImg) return;
+  const { iw, ih } = _dimsRotadas();
+  const esc = size / CROP_VIEW;
+  const baseScale = Math.max(size / iw, size / ih);
+  const scale = baseScale * _cropZoom;
+
+  ctx.save();
+  ctx.translate(size / 2 + _cropPanX * esc, size / 2 + _cropPanY * esc);
+  ctx.rotate((_cropRot * Math.PI) / 180);
+  ctx.scale(scale, scale);
+  ctx.drawImage(_cropImg, -_cropImg.naturalWidth / 2, -_cropImg.naturalHeight / 2);
+  ctx.restore();
+
+  if (conMascara) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.58)';
+    ctx.beginPath();
+    ctx.rect(0, 0, size, size);
+    ctx.arc(size / 2, size / 2, size / 2 - 4, 0, Math.PI * 2, true);
+    ctx.fill('evenodd');
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size / 2 - 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function _dibujarPreviewCrop() {
+  const canvas = document.getElementById('foto-canvas');
+  _limitarPan();
+  _pintarCrop(canvas.getContext('2d'), CROP_VIEW, true);
+  document.getElementById('foto-zoom').value = _cropZoom;
+  document.getElementById('foto-zoom-label').textContent = `${Math.round(_cropZoom * 100)}%`;
+}
+
+function cambiarZoomFoto(val) {
+  if (!_cropImg) return;
+  _cropZoom = Math.max(1, Math.min(3.5, parseFloat(val) || 1));
+  _dibujarPreviewCrop();
+}
+
+function girarFoto(grados) {
+  if (!_cropImg) return;
+  _cropRot = (_cropRot + grados + 360) % 360;
+  _cropPanX = 0;
+  _cropPanY = 0;
+  _dibujarPreviewCrop();
+}
+
+function restablecerCrop() {
+  _cropZoom = 1;
+  _cropPanX = 0;
+  _cropPanY = 0;
+  _cropRot  = 0;
+  _dibujarPreviewCrop();
+}
+
+(function iniciarEventosCropper() {
+  const canvas = document.getElementById('foto-canvas');
+  canvas.addEventListener('pointerdown', e => {
+    if (!_cropImg) return;
+    _cropArrastrando = true;
+    _cropLastX = e.clientX;
+    _cropLastY = e.clientY;
+    canvas.style.cursor = 'grabbing';
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!_cropArrastrando || !_cropImg) return;
+    _cropPanX += e.clientX - _cropLastX;
+    _cropPanY += e.clientY - _cropLastY;
+    _cropLastX = e.clientX;
+    _cropLastY = e.clientY;
+    _dibujarPreviewCrop();
+  });
+  const fin = () => {
+    _cropArrastrando = false;
+    canvas.style.cursor = 'grab';
+  };
+  canvas.addEventListener('pointerup', fin);
+  canvas.addEventListener('pointercancel', fin);
+  canvas.addEventListener('wheel', e => {
+    if (!_cropImg) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.12 : -0.12;
+    cambiarZoomFoto(_cropZoom + delta);
+  }, { passive: false });
+})();
+
+function _mostrarMsgFoto(texto, tipo) {
+  const el = document.getElementById('foto-modal-msg');
+  el.textContent = texto;
+  el.className = `mb-3 px-3 py-2 rounded-lg text-xs font-medium ${
+    tipo === 'ok' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-red-50 text-red-700 border border-red-200'
+  }`;
+  el.classList.remove('hidden');
+}
+
+function _limpiarMsgFoto() {
+  const el = document.getElementById('foto-modal-msg');
+  el.classList.add('hidden');
+  el.textContent = '';
+}
+
+async function guardarFotoAjustada() {
+  if (!_cropImg || !_cropCtxTarget) return;
+  const out = document.createElement('canvas');
+  out.width = CROP_OUT;
+  out.height = CROP_OUT;
+  _pintarCrop(out.getContext('2d'), CROP_OUT, false);
+  const dataUrl = out.toDataURL('image/png');
+
+  if (_cropCtxTarget.modo === 'modal') {
+    _fotob64 = dataUrl;
+    _pintarPreviewModal(dataUrl, '', '');
+    cerrarModalFoto();
+    return;
+  }
+
+  // Modo tarjeta: guardar inmediatamente vía /api/personal/foto
+  const btn = document.getElementById('btn-guardar-foto');
+  btn.disabled = true;
+  btn.textContent = 'Guardando...';
+  try {
+    const resp = await fetch('/api/personal/foto', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nombre: _cropCtxTarget.nombre, foto_b64: dataUrl }),
+    });
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error);
+
+    // Actualizar tarjeta en vivo sin perder filtros
+    const card = _cropCtxTarget.card;
+    const fotoBtn = card.querySelector('.card-foto-btn');
+    const nuevaSrc = data.foto || dataUrl;
+    fotoBtn.style.background = '#e2e8f0';
+    fotoBtn.innerHTML = `<img src="${nuevaSrc}" alt="${card.dataset.iniciales || ''}" class="w-full h-full object-cover">
+      <span class="absolute inset-0 bg-black/45 text-white text-[10px] font-bold flex items-center justify-center
+                   opacity-0 group-hover:opacity-100 transition select-none">📷 Foto</span>`;
+    cerrarModalFoto();
+  } catch (err) {
+    _mostrarMsgFoto('Error al guardar la foto: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Guardar foto';
+  }
 }
 
 /* ─── Guardar ──────────────────────────────────────────────── */
@@ -413,7 +786,7 @@ async function guardarPersona() {
 
   const url  = _modoModal === 'editar' ? '/api/personal/actualizar' : '/api/personal/nuevo';
   const body = { nombre, genero, roles, conyuge, ausencias };
-  if (_modoModal === 'nuevo' && _fotob64) body.foto_b64 = _fotob64;
+  if (_fotob64) body.foto_b64 = _fotob64;
 
   try {
     const resp = await fetch(url, {
@@ -469,9 +842,14 @@ function _resetSaveBtn() {
   document.getElementById('modal-save-label').textContent = 'Guardar';
 }
 
-// Cerrar con Escape
+// Cerrar con Escape (primero el ajustador de foto si está abierto)
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') cerrarModal();
+  if (e.key !== 'Escape') return;
+  if (!document.getElementById('modal-foto').classList.contains('hidden')) {
+    cerrarModalFoto();
+  } else {
+    cerrarModal();
+  }
 });
 
 /* ─── Filtro por género ────────────────────────────────────── */

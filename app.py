@@ -284,6 +284,10 @@ def _construir_tabla_editable(programa: dict, personal: list[dict]) -> dict:
     add_limpieza("es", "Limpieza leve")
 
     # ── Fin de semana ─────────────────────────────────────────────────────────
+    hay_atalaya = any(
+        bool((s["asignaciones"].get("fin_de_semana", {}).get("atalaya") or [None])[0])
+        for s in semanas
+    )
     for key, emo, lbl, _, rol_fds, n in LOGISTICA:
         celdas = []
         for si, s in enumerate(semanas):
@@ -295,6 +299,17 @@ def _construir_tabla_editable(programa: dict, personal: list[dict]) -> dict:
                 for i in range(n)
             ])
         add("fin_de_semana", emo, 0, lbl, celdas)
+        if key == "presidente" and hay_atalaya:
+            celdas_at = []
+            for si, s in enumerate(semanas):
+                lst_at = s["asignaciones"].get("fin_de_semana", {}).get("atalaya") or []
+                nombre_at = lst_at[0] if lst_at else None
+                if nombre_at:
+                    celdas_at.append([_mk_slot(si, "fin_de_semana", "atalaya", "0",
+                                               nombre_at, personal_map, "Libro")])
+                else:
+                    celdas_at.append([{"sin_parte": True, "rol": ""}])
+            add("fin_de_semana", "📖", 0, "Conductor Atalaya", celdas_at)
 
     add_limpieza("fds", "Limpieza profunda")
 
@@ -372,6 +387,9 @@ def _limpiar_nulos(programa: dict) -> dict:
                 ]
                 for k in claves_nulas:
                     del parte[k]
+        fds = asig.get("fin_de_semana", {})
+        if "atalaya" in fds and not any(fds["atalaya"]):
+            del fds["atalaya"]
     return programa
 
 
@@ -513,6 +531,14 @@ def editar():
         semanas_limpieza=[
             {"fecha": h["fecha"], "lunes": h["lunes"], "asamblea": h["asamblea"]}
             for h in tabla["headers"]
+        ],
+        atalaya_semanas=[
+            {
+                "lunes": h["lunes"],
+                "fecha_fds": h["fecha_fds"],
+                "suplente": (s["asignaciones"].get("fin_de_semana", {}).get("atalaya") or [""])[0] or "",
+            }
+            for h, s in zip(tabla["headers"], programa.get("semanas", []))
         ],
         dia_fds=config.leer()["dia_fds"],
         dia_reunion=config.leer()["dia_reunion"],
@@ -657,6 +683,43 @@ def api_visita():
     return _marcar_semana("semanas_visita")
 
 
+@app.route("/api/atalaya", methods=["POST"])
+def api_atalaya():
+    """
+    Configura o quita el suplente anual del Conductor de La Atalaya en una semana.
+    Solo en los meses donde alguna semana tenga suplente aparece la fila
+    'Conductor Atalaya' en el editor y en la imagen PNG.
+    """
+    data   = request.get_json(force=True)
+    lunes  = str(data.get("semana", "")).strip()
+    nombre = str(data.get("nombre", "")).strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", lunes):
+        return jsonify({"ok": False, "error": "Semana inválida"}), 400
+
+    suplentes = dict(config.leer().get("atalaya_suplente") or {})
+    if nombre:
+        suplentes[lunes] = nombre
+    else:
+        suplentes.pop(lunes, None)
+    nueva_cfg = config.guardar(atalaya_suplente=suplentes)
+
+    programa = _estado.get("programa")
+    if programa:
+        for semana in programa.get("semanas", []):
+            if _lunes_semana(semana) == lunes:
+                fds = semana["asignaciones"].setdefault("fin_de_semana", {})
+                if nombre:
+                    fds["atalaya"] = [nombre]
+                else:
+                    fds.pop("atalaya", None)
+        try:
+            BORRADOR_JSON.write_text(json.dumps(programa, ensure_ascii=False, indent=2),
+                                     encoding="utf-8")
+        except OSError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 500
+    return jsonify({"ok": True, "atalaya_suplente": nueva_cfg["atalaya_suplente"]})
+
+
 @app.route("/api/limpieza", methods=["POST"])
 def api_limpieza():
     """
@@ -720,9 +783,37 @@ def imagen():
 # API de gestión de personal
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _guardar_foto_b64(nombre: str, foto_b64: str) -> str:
+    """Valida un data URI / base64 de imagen, lo guarda en fotos/ y devuelve el nombre."""
+    import base64 as _b64
+    import binascii
+
+    if not foto_b64 or not isinstance(foto_b64, str):
+        raise ValueError("Imagen vacía o inválida")
+    if "," in foto_b64:
+        header, _, encoded = foto_b64.partition(",")
+    else:
+        header, encoded = "", foto_b64
+    header_l = header.lower()
+    ext = "jpg" if ("jpeg" in header_l or "jpg" in header_l) else \
+          "webp" if "webp" in header_l else "png"
+    try:
+        raw = _b64.b64decode(encoded.strip(), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Formato base64 de imagen inválido") from exc
+    if not raw:
+        raise ValueError("Imagen vacía")
+    # Nombre de archivo seguro: sin separadores de carpeta ni caracteres inválidos
+    seguro = "".join(c for c in nombre if c not in '\\/:*?"<>|').strip(" .") or "foto"
+    foto_nombre = f"{seguro}.{ext}"
+    FOTOS_DIR.mkdir(parents=True, exist_ok=True)
+    (FOTOS_DIR / foto_nombre).write_bytes(raw)
+    return foto_nombre
+
+
 @app.route("/api/personal/actualizar", methods=["POST"])
 def api_actualizar():
-    """Actualiza Roles, Género, Ausencias y cónyuge de una persona existente."""
+    """Actualiza Roles, Género, Ausencias, cónyuge y (opcional) foto de una persona."""
     try:
         data   = request.get_json(force=True)
         nombre = data.get("nombre", "").strip()
@@ -734,8 +825,43 @@ def api_actualizar():
                                      data.get("ausencias", "")):
             return jsonify({"ok": False, "error": f"'{nombre}' no encontrado"}), 404
 
+        foto_b64 = data.get("foto_b64", "")
+        if foto_b64:
+            try:
+                foto_nombre = _guardar_foto_b64(nombre, foto_b64)
+            except ValueError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 400
+            db.actualizar_foto(nombre, foto_nombre)
+
         db.asignar_matrimonio(nombre, data.get("conyuge", "").strip())
         return jsonify({"ok": True})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/api/personal/foto", methods=["POST"])
+def api_foto():
+    """Cambia o actualiza únicamente la foto de una persona existente."""
+    try:
+        data   = request.get_json(force=True)
+        nombre = data.get("nombre", "").strip()
+        if not nombre:
+            return jsonify({"ok": False, "error": "Nombre requerido"}), 400
+        if not db.existe_persona(nombre):
+            return jsonify({"ok": False, "error": f"'{nombre}' no encontrado"}), 404
+
+        foto_b64 = data.get("foto_b64", "")
+        try:
+            foto_nombre = _guardar_foto_b64(nombre, foto_b64)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+        db.actualizar_foto(nombre, foto_nombre)
+        return jsonify({
+            "ok": True,
+            "foto_path": foto_nombre,
+            "foto": renderer._foto_a_b64(foto_nombre),
+        })
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
@@ -743,7 +869,6 @@ def api_actualizar():
 @app.route("/api/personal/nuevo", methods=["POST"])
 def api_nuevo():
     """Agrega una nueva persona a la base de datos, guardando la foto si viene."""
-    import base64 as _b64
     try:
         data   = request.get_json(force=True)
         nombre = data.get("nombre", "").strip()
@@ -757,15 +882,10 @@ def api_nuevo():
         foto_path = ""
         foto_b64  = data.get("foto_b64", "")
         if foto_b64:
-            header, _, encoded = foto_b64.partition(",")
-            ext = "jpg" if "jpeg" in header or "jpg" in header else \
-                  "webp" if "webp" in header else "png"
-            # Nombre de archivo seguro: sin separadores de carpeta ni caracteres inválidos
-            seguro = "".join(c for c in nombre if c not in '\\/:*?"<>|').strip(" .") or "foto"
-            foto_nombre = f"{seguro}.{ext}"
-            FOTOS_DIR.mkdir(parents=True, exist_ok=True)
-            (FOTOS_DIR / foto_nombre).write_bytes(_b64.b64decode(encoded))
-            foto_path = foto_nombre
+            try:
+                foto_path = _guardar_foto_b64(nombre, foto_b64)
+            except ValueError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 400
 
         roles_validos = [r for r in data.get("roles", []) if r in ROLES_OFICIALES]
         db.crear_persona(

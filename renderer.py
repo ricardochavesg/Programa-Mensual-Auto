@@ -402,9 +402,23 @@ def _normalizar(programa: dict, foto_map: dict, mostrar_limpieza: bool = True) -
               [lp["es"] for lp in limpiezas], es_limpieza=True)
 
     # ── Fin de semana ─────────────────────────────────────────────────────────
+    hay_atalaya = any(
+        bool((s["asignaciones"].get("fin_de_semana", {}).get("atalaya") or [None])[0])
+        for s in semanas
+    )
     for key, (emo, lbl) in LOGISTICA_META.items():
         n = 2 if key in ("camara", "acomodadores") else 1
         _fila("fin_de_semana", emo, 0, lbl, _celdas_logistica(key, n, True))
+        if key == "presidente" and hay_atalaya:
+            celdas_at = []
+            for s in semanas:
+                lst_at = s["asignaciones"].get("fin_de_semana", {}).get("atalaya") or []
+                nombre_at = lst_at[0] if lst_at else None
+                if nombre_at:
+                    celdas_at.append([_persona_celda(nombre_at, foto_map)])
+                else:
+                    celdas_at.append([{"sin_parte": True, "vacio": False}])
+            _fila("fin_de_semana", "📖", 0, "Conductor Atalaya", celdas_at)
 
     if mostrar_limpieza:
         _fila("limpieza", "🧹", 0, "Limpieza profunda",
