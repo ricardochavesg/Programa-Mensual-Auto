@@ -815,6 +815,68 @@ def test_asamblea_limpia_historial_y_audit_mejorado(entorno):
     assert any("Pareja mixta" in e["detalle"] for e in aud2.errores)
 
 
+def test_limpieza_calcular_inicio_y_api_simplificada(cliente):
+    """calcular_inicio() y /api/limpieza simplificado (≥ 2 grupos, 2 integrantes)."""
+    # 2 grupos, normal e invertido
+    orden2 = ["Norte", "Sur"]
+    encs2 = {"Norte": ["N1", "N2"], "Sur": ["S1", "S2"]}
+    ini_norm = limpieza.calcular_inicio(date(2026, 11, 2), orden2, "Sur", invertido=False)
+    cfg_norm = {"orden": orden2, "encargados": encs2, "inicio": ini_norm}
+    r0 = limpieza.calcular(date(2026, 11, 2), cfg_norm)
+    assert (r0["es"]["grupo"], r0["es"]["encargado"], r0["fds"]["encargado"]) == ("Sur", "S1", "S2")
+    r1 = limpieza.calcular(date(2026, 11, 9), cfg_norm)
+    assert (r1["es"]["grupo"], r1["es"]["encargado"], r1["fds"]["encargado"]) == ("Norte", "N2", "N1")
+
+    ini_inv = limpieza.calcular_inicio(date(2026, 11, 2), orden2, "Norte", invertido=True)
+    cfg_inv = {"orden": orden2, "encargados": encs2, "inicio": ini_inv}
+    ri0 = limpieza.calcular(date(2026, 11, 2), cfg_inv)
+    assert (ri0["es"]["grupo"], ri0["es"]["encargado"], ri0["fds"]["encargado"]) == ("Norte", "N2", "N1")
+    ri2 = limpieza.calcular(date(2026, 11, 16), cfg_inv)
+    assert (ri2["es"]["grupo"], ri2["es"]["encargado"], ri2["fds"]["encargado"]) == ("Norte", "N1", "N2")
+
+    # API: rechaza menos de 2 grupos
+    cliente.get("/editar?mes=2026-11")
+    assert cliente.post("/api/limpieza", json={
+        "orden": ["Solo"], "encargados": {"Solo": ["A", "B"]},
+        "primer_lunes": "2026-11-02", "grupo_inicial": "Solo",
+    }).status_code == 400
+
+    # Conserva limpieza especial al recalcular con grupo_inicial + invertido
+    cliente.post("/api/programa/guardar_borrador",
+                 json={"cambios": {"0|limpieza|fds|especial": "LIMPIEZA ANUAL"}})
+    r = cliente.post("/api/limpieza", json={
+        "orden": ["Norte", "Central", "Sur"],
+        "encargados": {"Norte": ["N1", "N2", "Extra"], "Central": ["C1", "C2"], "Sur": ["S1", "S2"]},
+        "primer_lunes": "2026-11-02",
+        "grupo_inicial": "Central",
+        "invertido": True,
+    })
+    assert r.get_json()["ok"]
+    assert r.get_json()["config"]["encargados"]["Norte"] == ["N1", "N2"]
+    lp0 = app_mod._estado["programa"]["semanas"][0]["asignaciones"]["limpieza"]
+    assert lp0["es"] == {"grupo": "Central", "encargado": "C2", "especial": ""}
+    assert lp0["fds"]["especial"] == "LIMPIEZA ANUAL"
+
+
+def test_candado_excepciones_y_guardado_fuera_de_rol(cliente):
+    """El editor expone el candado global/puntual y /guardar acepta excepciones fuera de rol."""
+    html = cliente.get("/editar?mes=2026-11").get_data(as_text=True)
+    assert 'id="btn-candado"' in html and "toggleCandadoGlobal" in html
+    assert "toggleCandadoSelector" in html and "intercambiarLimpieza" in html
+    assert "grupos-inicial" in html and "grupos-preview" in html
+
+    # Asignar una hermana a un puesto de Zoom (excepción fuera de rol) se guarda y renderiza
+    r = cliente.post("/guardar", json={"cambios": {"0|entre_semana|zoom|0": "Hermana 02"}})
+    assert r.get_json()["ok"]
+    assert app_mod._estado["programa"]["semanas"][0]["asignaciones"]["entre_semana"]["zoom"] == ["Hermana 02"]
+    assert any(f["nombre"] == "Hermana 02" and f["rol"] == "Zoom"
+               for f in db.historial(mes="2026-11"))
+    ctx = renderer._normalizar(app_mod._estado["programa"], {}, mostrar_limpieza=True)
+    impresion = Environment(loader=FileSystemLoader(str(RAIZ / "templates"))) \
+        .get_template("programa.html").render(**ctx)
+    assert "H2" in impresion or "PROGRAMA" in impresion
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Estadísticas
 # ─────────────────────────────────────────────────────────────────────────────

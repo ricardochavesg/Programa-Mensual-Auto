@@ -65,6 +65,23 @@ def encargados_por_grupo(lunes: Optional[date], cfg: Optional[dict] = None) -> d
     return resultado
 
 
+def calcular_inicio(
+    lunes_referencia: date,
+    orden: list[str],
+    grupo_inicial: str,
+    invertido: bool = False,
+) -> str:
+    """
+    Calcula la fecha `inicio` (ISO) para que en `lunes_referencia` le toque a
+    `grupo_inicial` y, si `invertido` es True, sus 2 integrantes arranquen
+    alternados (2.º leve / 1.º profunda) en vez de (1.º leve / 2.º profunda).
+    """
+    grupos = [g for g in orden if g] or list(config.PREDETERMINADO["limpieza"]["orden"])
+    idx = grupos.index(grupo_inicial) if grupo_inicial in grupos else 0
+    offset = (len(grupos) if invertido else 0) + idx
+    return (_lunes(lunes_referencia) - timedelta(weeks=offset)).isoformat()
+
+
 def calcular(lunes: Optional[date], cfg: Optional[dict] = None) -> dict:
     """Grupo y encargados que le tocan a la semana que empieza en `lunes`."""
     cfg = cfg or config.leer()["limpieza"]

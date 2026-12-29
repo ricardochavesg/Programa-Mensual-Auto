@@ -116,6 +116,11 @@
     </select>
   </label>
   <div class="flex flex-wrap items-center gap-3 ml-auto">
+    <button type="button" id="btn-candado" onclick="toggleCandadoGlobal()"
+            class="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-700 text-sm font-semibold hover:bg-slate-100 transition"
+            title="Bloqueado: solo muestra personas con el rol de cada parte. Haz clic para permitir excepciones.">
+      🔒 Solo roles
+    </button>
     <button type="button" onclick="abrirModal('modal-especial')"
             class="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-700 text-sm font-semibold hover:bg-emerald-100 transition">
       ✨ Limpieza especial
@@ -158,24 +163,52 @@
   </div>
 </div>
 
-<!-- Modal: grupos de limpieza (orden de rotación, encargados, semana de inicio) -->
+<!-- Modal: grupos de limpieza (siempre ≥ 2 grupos con 2 integrantes) -->
 <div id="modal-grupos" class="modal hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
      onclick="if (event.target === this) cerrarModal(this.id)">
-  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl p-6 max-h-[90vh] overflow-y-auto">
     <h2 class="font-black text-lg text-slate-800 mb-1">👥 Grupos de limpieza</h2>
     <p class="text-sm text-slate-500 mb-4">
-      Los grupos rotan en este orden, una semana cada uno. Los encargados de cada grupo
-      se turnan: en una vuelta el 1.º hace la limpieza leve (entre semana) y el 2.º la
-      profunda (fin de semana); en la siguiente, al revés.
+      Configura 2 o más grupos con 2 integrantes cada uno. Cada semana le toca a un grupo
+      y sus integrantes se alternan automáticamente entre limpieza <strong>leve</strong>
+      (entre semana) y <strong>profunda</strong> (fin de semana).
     </p>
+    <div class="grid grid-cols-[7rem_1fr_1fr_auto] gap-2 px-1 mb-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">
+      <span>Grupo</span>
+      <span>Integrante 1</span>
+      <span>Integrante 2</span>
+      <span class="w-20 text-center">Orden</span>
+    </div>
     <div id="grupos-lista" class="space-y-2 mb-3"></div>
-    <button type="button" onclick="agregarGrupo('', [])"
+    <button type="button" onclick="agregarGrupo('', ['', ''])"
             class="text-sm font-semibold text-emerald-700 hover:underline mb-4">+ Agregar grupo</button>
-    <label class="block text-sm font-semibold text-slate-700 mb-1">
-      Semana de inicio <span class="font-normal text-slate-500">(le toca al 1.er grupo, con su 1.er encargado entre semana)</span>
-    </label>
-    <input id="grupos-inicio" type="date" value="{{ cfg_limpieza.inicio }}"
-           class="w-full mb-5 px-3 py-2 rounded-lg border border-slate-300 text-sm">
+
+    <div class="grid sm:grid-cols-2 gap-3 mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200">
+      <div>
+        <label class="block text-xs font-bold uppercase tracking-wide text-slate-500 mb-1">
+          ¿Qué grupo inicia la 1.ª semana del mes?
+        </label>
+        <select id="grupos-inicial" onchange="actualizarPreviewGrupos()"
+                class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-800"></select>
+      </div>
+      <div>
+        <label class="block text-xs font-bold uppercase tracking-wide text-slate-500 mb-1">
+          Turno de los 2 integrantes
+        </label>
+        <select id="grupos-orden-enc" onchange="actualizarPreviewGrupos()"
+                class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-800">
+          <option value="0">1.º Leve · 2.º Profunda</option>
+          <option value="1">2.º Leve · 1.º Profunda</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="mb-4">
+      <div class="text-xs font-bold uppercase tracking-wide text-slate-500 mb-2">Vista previa del mes</div>
+      <div id="grupos-preview" class="grid sm:grid-cols-2 gap-2 text-xs"></div>
+    </div>
+
+    <p id="grupos-error" class="hidden mb-3 text-sm font-semibold text-red-600"></p>
     <div class="flex justify-end gap-2">
       <button type="button" onclick="cerrarModal('modal-grupos')"
               class="px-4 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50">Cancelar</button>
@@ -297,10 +330,15 @@
                   <option value="{{ grupo }}" {% if celda.grupo == grupo %}selected{% endif %}>{{ grupo or "—" }}</option>
                   {% endfor %}
                 </select>
-                <input type="text" list="lista-personal" placeholder="Encargado"
-                       data-field-id="{{ celda.field_base }}|encargado" value="{{ celda.encargado }}"
-                       class="slot-value w-28 text-center text-xs font-semibold text-emerald-900 bg-transparent
-                              border-b border-dashed border-emerald-300 focus:outline-none focus:border-emerald-600">
+                <div class="flex items-center gap-1">
+                  <input type="text" list="lista-personal" placeholder="Encargado"
+                         data-field-id="{{ celda.field_base }}|encargado" value="{{ celda.encargado }}"
+                         class="slot-value w-24 text-center text-xs font-semibold text-emerald-900 bg-transparent
+                                border-b border-dashed border-emerald-300 focus:outline-none focus:border-emerald-600">
+                  <button type="button" onclick="intercambiarLimpieza(this)"
+                          class="w-5 h-5 rounded-full text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 transition flex items-center justify-center"
+                          title="Intercambiar encargado de leve y profunda en esta semana">⇄</button>
+                </div>
               </div>
               <div class="limpieza-especial relative{% if not celda.especial %} hidden{% endif %}">
                 <textarea rows="2" data-field-id="{{ celda.field_base }}|especial"
@@ -390,13 +428,18 @@
                              bg-white border border-slate-200 rounded-2xl shadow-2xl
                              w-52 max-h-72 overflow-y-auto"
                      style="min-width:200px">
-                  <!-- Buscador -->
-                  <div class="sticky top-0 bg-white px-3 pt-3 pb-2 border-b border-slate-100">
+                  <!-- Buscador + candado de excepción por selector -->
+                  <div class="sticky top-0 bg-white px-3 pt-3 pb-2 border-b border-slate-100 flex items-center gap-1.5">
                     <input type="text"
                            placeholder="Buscar..."
                            oninput="filtrarCandidatos(this)"
-                           class="w-full text-xs px-2 py-1.5 border border-slate-200 rounded-lg
+                           class="w-full min-w-0 text-xs px-2 py-1.5 border border-slate-200 rounded-lg
                                   focus:outline-none focus:border-blue-400">
+                    <button type="button"
+                            onclick="toggleCandadoSelector(this, event)"
+                            class="btn-candado-slot flex-shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-slate-50
+                                   text-slate-600 text-xs flex items-center justify-center hover:bg-slate-100 transition"
+                            title="Desbloquear para elegir a cualquier persona (excepción)">🔒</button>
                   </div>
                   <!-- Lista de candidatos (poblada por JS) -->
                   <div class="candidates-list py-1"></div>
@@ -467,8 +510,10 @@ function avatarStyle(p) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   CANDIDATOS POR ROL
+   CANDIDATOS POR ROL + CANDADO DE EXCEPCIONES
 ═══════════════════════════════════════════════════════════════ */
+let modoExcepcionGlobal = false;
+
 function conteoMes() {
   // Cuántas veces aparece cada persona en el programa que se está editando
   const conteo = {};
@@ -478,14 +523,60 @@ function conteoMes() {
   return conteo;
 }
 
-function getCandidatos(rol) {
-  const activos = PERSONAL.filter(p => p.activo !== false);
-  let lista = activos.filter(p => p.roles.includes(rol));
-  if (lista.length === 0) lista = activos;  // fallback: mostrar todos activos
+function getCandidatos(rol, desbloqueado = false) {
   const mes = conteoMes();
-  lista.forEach(p => p.mes = mes[p.nombre] || 0);
-  return lista.slice().sort((a, b) =>
-    a.mes - b.mes || a.carga - b.carga || a.nombre.localeCompare(b.nombre));
+  const ordenar = (a, b) =>
+    a.mes - b.mes || a.carga - b.carga || a.nombre.localeCompare(b.nombre);
+  PERSONAL.forEach(p => p.mes = mes[p.nombre] || 0);
+
+  if (!desbloqueado) {
+    const activos = PERSONAL.filter(p => p.activo !== false);
+    let lista = activos.filter(p => p.roles.includes(rol));
+    if (lista.length === 0) lista = activos;  // fallback: mostrar todos activos
+    return lista.slice().sort(ordenar).map(p => ({ ...p, fueraDeRol: false, inactivo: false }));
+  }
+
+  const conRol = PERSONAL
+    .filter(p => p.activo !== false && p.roles.includes(rol))
+    .sort(ordenar)
+    .map(p => ({ ...p, fueraDeRol: false, inactivo: false }));
+  const sinRol = PERSONAL
+    .filter(p => p.activo !== false && !p.roles.includes(rol))
+    .sort(ordenar)
+    .map(p => ({ ...p, fueraDeRol: true, inactivo: false }));
+  const inactivos = PERSONAL
+    .filter(p => p.activo === false)
+    .sort(ordenar)
+    .map(p => ({ ...p, fueraDeRol: true, inactivo: true }));
+  return [...conRol, ...sinRol, ...inactivos];
+}
+
+function toggleCandadoGlobal() {
+  modoExcepcionGlobal = !modoExcepcionGlobal;
+  const btn = document.getElementById('btn-candado');
+  if (modoExcepcionGlobal) {
+    btn.textContent = '🔓 Modo excepción';
+    btn.className = 'px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-100 text-amber-900 text-sm font-semibold hover:bg-amber-200 transition';
+    btn.title = 'Desbloqueado: puedes asignar a cualquier persona en cualquier parte.';
+  } else {
+    btn.textContent = '🔒 Solo roles';
+    btn.className = 'px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-700 text-sm font-semibold hover:bg-slate-100 transition';
+    btn.title = 'Bloqueado: solo muestra personas con el rol de cada parte. Haz clic para permitir excepciones.';
+  }
+  const panelAbierto = document.querySelector('.selector-panel:not(.hidden)');
+  if (panelAbierto) {
+    const sel = panelAbierto.closest('.selector');
+    renderizarCandidatosPanel(panelAbierto, sel.dataset.rol, sel.querySelector('.slot-value').value);
+  }
+}
+
+function toggleCandadoSelector(btn, event) {
+  event.stopPropagation();
+  const panel = btn.closest('.selector-panel');
+  const sel = panel.closest('.selector');
+  if (modoExcepcionGlobal) return;
+  panel.dataset.desbloqueado = panel.dataset.desbloqueado === 'true' ? 'false' : 'true';
+  renderizarCandidatosPanel(panel, sel.dataset.rol, sel.querySelector('.slot-value').value);
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -495,25 +586,56 @@ function buildCandidatoEl(p, nombreSeleccionado) {
   const seleccionado = p.nombre === nombreSeleccionado;
   const div = document.createElement('div');
   div.className = `candidate-item flex items-center gap-2 px-3 py-2 cursor-pointer transition
-    ${seleccionado ? 'bg-blue-50 border-l-2 border-blue-500' : 'hover:bg-slate-50'}`;
+    ${seleccionado ? 'bg-blue-50 border-l-2 border-blue-500' : 'hover:bg-slate-50'}
+    ${p.inactivo ? 'opacity-65' : ''}`;
   div.dataset.nombre   = p.nombre;
   div.dataset.foto     = p.foto || '';
   div.dataset.iniciales= p.iniciales;
   div.dataset.color    = p.color;
+  const badge = p.inactivo
+    ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[9px] font-bold uppercase flex-shrink-0">Inactivo</span>'
+    : (p.fueraDeRol
+        ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold uppercase flex-shrink-0">Excepción</span>'
+        : '');
   div.innerHTML = `
     <div class="w-9 h-9 rounded-full overflow-hidden flex items-center justify-center
                 text-white flex-shrink-0 border border-slate-200"
          style="${avatarStyle(p)}">
       ${avatarHTML(p)}
     </div>
-    <div class="min-w-0">
-      <div class="text-sm font-semibold text-slate-800 truncate">${p.nombre}</div>
+    <div class="min-w-0 flex-1">
+      <div class="flex items-center">
+        <span class="text-sm font-semibold text-slate-800 truncate">${p.nombre}</span>${badge}
+      </div>
       <div class="text-xs text-slate-400">Este mes: ${p.mes || 0} · Últimos 3 meses: ${p.carga}</div>
     </div>
     ${seleccionado ? '<svg class="w-4 h-4 text-blue-500 ml-auto flex-shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>' : ''}
   `;
   div.addEventListener('click', () => seleccionarPersona(div));
   return div;
+}
+
+function renderizarCandidatosPanel(panel, rol, valorActual) {
+  const candidatosList = panel.querySelector('.candidates-list');
+  const searchInput    = panel.querySelector('input[type="text"]');
+  const candadoBtn     = panel.querySelector('.btn-candado-slot');
+  const desbloqueado   = modoExcepcionGlobal || panel.dataset.desbloqueado === 'true';
+
+  if (candadoBtn) {
+    candadoBtn.textContent = desbloqueado ? '🔓' : '🔒';
+    candadoBtn.className = desbloqueado
+      ? 'btn-candado-slot flex-shrink-0 w-7 h-7 rounded-lg border border-amber-400 bg-amber-100 text-amber-900 text-xs flex items-center justify-center hover:bg-amber-200 transition'
+      : 'btn-candado-slot flex-shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 text-xs flex items-center justify-center hover:bg-slate-100 transition';
+    candadoBtn.title = desbloqueado
+      ? 'Desbloqueado: mostrando todas las personas (excepciones habilitadas)'
+      : 'Desbloquear para elegir a cualquier persona (excepción)';
+  }
+
+  candidatosList.innerHTML = '';
+  getCandidatos(rol, desbloqueado).forEach(p => {
+    candidatosList.appendChild(buildCandidatoEl(p, valorActual));
+  });
+  if (searchInput && searchInput.value) filtrarCandidatos(searchInput);
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -529,19 +651,14 @@ function abrirSelector(btn) {
 
   if (isOpen) return;
 
-  // Poblar candidatos si aún no tiene (o siempre refrescar)
-  const rol             = selector.dataset.rol;
-  const valorActual     = selector.querySelector('.slot-value').value;
-  const candidatosList  = panel.querySelector('.candidates-list');
-  const searchInput     = panel.querySelector('input[type="text"]');
-
-  candidatosList.innerHTML = '';
+  // Poblar candidatos respetando el candado global o puntual
+  const rol         = selector.dataset.rol;
+  const valorActual = selector.querySelector('.slot-value').value;
+  const searchInput = panel.querySelector('input[type="text"]');
   searchInput.value = '';
+  panel.dataset.desbloqueado = 'false';
 
-  const candidatos = getCandidatos(rol);
-  candidatos.forEach(p => {
-    candidatosList.appendChild(buildCandidatoEl(p, valorActual));
-  });
+  renderizarCandidatosPanel(panel, rol, valorActual);
 
   panel.classList.remove('hidden');
 
@@ -666,6 +783,7 @@ function verificarDuplicados(semanaIdx) {
 function cerrarTodos() {
   document.querySelectorAll('.selector-panel').forEach(p => {
     p.classList.add('hidden');
+    p.dataset.desbloqueado = 'false';
     p.style.top = '';
     p.style.bottom = '';
     p.style.marginTop = '';
@@ -844,10 +962,14 @@ function _crearSelectorExtra(fieldId, rol) {
     <div class="selector-panel hidden absolute z-50 top-full mt-1 left-1/2 -translate-x-1/2
                 bg-white border border-slate-200 rounded-2xl shadow-2xl w-52 max-h-72 overflow-y-auto"
          style="min-width:200px">
-      <div class="sticky top-0 bg-white px-3 pt-3 pb-2 border-b border-slate-100">
+      <div class="sticky top-0 bg-white px-3 pt-3 pb-2 border-b border-slate-100 flex items-center gap-1.5">
         <input type="text" placeholder="Buscar..." oninput="filtrarCandidatos(this)"
-               class="w-full text-xs px-2 py-1.5 border border-slate-200 rounded-lg
+               class="w-full min-w-0 text-xs px-2 py-1.5 border border-slate-200 rounded-lg
                       focus:outline-none focus:border-blue-400">
+        <button type="button" onclick="toggleCandadoSelector(this, event)"
+                class="btn-candado-slot flex-shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-slate-50
+                       text-slate-600 text-xs flex items-center justify-center hover:bg-slate-100 transition"
+                title="Desbloquear para elegir a cualquier persona (excepción)">🔒</button>
       </div>
       <div class="candidates-list py-1"></div>
     </div>
@@ -1149,9 +1271,15 @@ window.addEventListener('resize', pintarAsambleas);
 window.addEventListener('load', pintarAsambleas);
 
 /* ═══════════════════════════════════════════════════════════════
-   LIMPIEZA: especial y grupos
+   LIMPIEZA: especial y grupos (≥ 2 grupos, 2 integrantes c/u)
 ═══════════════════════════════════════════════════════════════ */
-function abrirModal(id)  { document.getElementById(id).classList.remove('hidden'); }
+function abrirModal(id) {
+  document.getElementById(id).classList.remove('hidden');
+  if (id === 'modal-grupos') {
+    document.getElementById('grupos-error').classList.add('hidden');
+    sincronizarControlesGrupos();
+  }
+}
 function cerrarModal(id) { document.getElementById(id).classList.add('hidden'); }
 
 function mostrarEspecial(celda, texto) {
@@ -1169,8 +1297,8 @@ function aplicarEspecial() {
   cerrarModal('modal-especial');
 }
 
-// Al cambiar el grupo se ponen los encargados de ese grupo (según la vuelta de
-// esa semana). Si se cambia entre semana, el fin de semana toma el mismo grupo.
+// Al cambiar el grupo se sincronizan leve y profunda en ambos sentidos y se
+// ponen los encargados que corresponden a la vuelta de esa semana.
 function cambiarGrupoLimpieza(select) {
   const base  = select.dataset.fieldId.replace(/\|grupo$/, '');
   const grupo = select.value;
@@ -1181,11 +1309,26 @@ function cambiarGrupoLimpieza(select) {
     if (enc && nombre !== undefined) enc.value = nombre;
   };
   poner(base, select);
-  if (base.endsWith('|es')) {
-    const baseFds = base.replace(/\|es$/, '|fds');
-    const selFds  = document.querySelector(`[data-field-id="${baseFds}|grupo"]`);
-    if (selFds && [...selFds.options].some(o => o.value === grupo)) poner(baseFds, selFds);
-  }
+  const otroBase = base.endsWith('|es')
+    ? base.replace(/\|es$/, '|fds')
+    : base.replace(/\|fds$/, '|es');
+  const otroSel = document.querySelector(`[data-field-id="${otroBase}|grupo"]`);
+  if (otroSel && [...otroSel.options].some(o => o.value === grupo)) poner(otroBase, otroSel);
+}
+
+// Intercambia con 1 clic el encargado de leve y profunda de la misma semana.
+function intercambiarLimpieza(btn) {
+  const celda = btn.closest('.celda-limpieza');
+  if (!celda) return;
+  const base = celda.dataset.base;
+  const baseEs = base.endsWith('|es') ? base : base.replace(/\|fds$/, '|es');
+  const baseFds = base.endsWith('|fds') ? base : base.replace(/\|es$/, '|fds');
+  const encEs = document.querySelector(`[data-field-id="${baseEs}|encargado"]`);
+  const encFds = document.querySelector(`[data-field-id="${baseFds}|encargado"]`);
+  if (!encEs || !encFds) return;
+  const tmp = encEs.value;
+  encEs.value = encFds.value;
+  encFds.value = tmp;
 }
 
 function quitarEspecial(btn) {
@@ -1193,31 +1336,140 @@ function quitarEspecial(btn) {
 }
 
 const CFG_LIMPIEZA = {{ cfg_limpieza|tojson }};
+const PRIMER_LUNES_LIMPIEZA = {{ primer_lunes|tojson }};
+const SEMANAS_LIMPIEZA = {{ semanas_limpieza|tojson }};
+
+function _leerGruposModal() {
+  const filas = [];
+  document.querySelectorAll('#grupos-lista .grupo-fila').forEach(f => {
+    const nombre = f.querySelector('.grupo').value.trim();
+    const encs = [...f.querySelectorAll('.enc')].map(i => i.value.trim());
+    filas.push({ nombre, encs });
+  });
+  return filas;
+}
 
 function agregarGrupo(nombre, encargados) {
   const fila = document.createElement('div');
-  fila.className = 'grupo-fila flex items-center gap-2';
-  const campo = (valor, ph, clase, ancho) =>
+  fila.className = 'grupo-fila grid grid-cols-[7rem_1fr_1fr_auto] gap-2 items-center';
+  const campo = (valor, ph, clase) =>
     `<input type="text" value="${(valor || '').replace(/"/g, '&quot;')}" placeholder="${ph}"
             ${clase === 'enc' ? 'list="lista-personal"' : ''}
-            class="${clase} ${ancho} px-2 py-1.5 rounded-lg border border-slate-300 text-sm">`;
-  fila.innerHTML = campo(nombre, 'Grupo', 'grupo', 'w-24 font-bold')
-    + campo(encargados[0], 'Encargado 1', 'enc', 'flex-1 min-w-0')
-    + campo(encargados[1], 'Encargado 2', 'enc', 'flex-1 min-w-0')
-    + `<button type="button" onclick="this.parentElement.remove()" title="Quitar grupo"
-               class="w-7 h-7 rounded-full text-red-500 hover:bg-red-50 font-black">×</button>`;
+            oninput="sincronizarControlesGrupos()"
+            class="${clase} w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-300 text-sm">`;
+  fila.innerHTML = campo(nombre, 'Grupo', 'grupo font-bold')
+    + campo(encargados[0], 'Integrante 1', 'enc')
+    + campo(encargados[1], 'Integrante 2', 'enc')
+    + `<div class="flex items-center gap-0.5 w-20 justify-center">
+         <button type="button" onclick="moverGrupo(this, -1)" title="Subir"
+                 class="w-6 h-6 rounded hover:bg-slate-100 text-slate-500 text-xs font-bold">↑</button>
+         <button type="button" onclick="moverGrupo(this, 1)" title="Bajar"
+                 class="w-6 h-6 rounded hover:bg-slate-100 text-slate-500 text-xs font-bold">↓</button>
+         <button type="button" onclick="quitarGrupo(this)" title="Quitar grupo"
+                 class="btn-quitar-grupo w-6 h-6 rounded-full text-red-500 hover:bg-red-50 font-black disabled:opacity-30 disabled:cursor-not-allowed">×</button>
+       </div>`;
   document.getElementById('grupos-lista').appendChild(fila);
+  sincronizarControlesGrupos();
+}
+
+function moverGrupo(btn, delta) {
+  const fila = btn.closest('.grupo-fila');
+  const cont = fila.parentElement;
+  if (delta < 0 && fila.previousElementSibling) {
+    cont.insertBefore(fila, fila.previousElementSibling);
+  } else if (delta > 0 && fila.nextElementSibling) {
+    cont.insertBefore(fila.nextElementSibling, fila);
+  }
+  sincronizarControlesGrupos();
+}
+
+function quitarGrupo(btn) {
+  const filas = document.querySelectorAll('#grupos-lista .grupo-fila');
+  if (filas.length <= 2) return;
+  btn.closest('.grupo-fila').remove();
+  sincronizarControlesGrupos();
+}
+
+function sincronizarControlesGrupos() {
+  const filasDom = document.querySelectorAll('#grupos-lista .grupo-fila');
+  const bloquearQuitar = filasDom.length <= 2;
+  filasDom.forEach(f => {
+    const b = f.querySelector('.btn-quitar-grupo');
+    if (b) b.disabled = bloquearQuitar;
+  });
+  const sel = document.getElementById('grupos-inicial');
+  const previo = sel.value;
+  const nombres = _leerGruposModal().map(g => g.nombre).filter(Boolean);
+  sel.innerHTML = nombres.map(n => {
+    const esc = n.replace(/"/g, '&quot;');
+    return `<option value="${esc}">${esc}</option>`;
+  }).join('');
+  if (nombres.includes(previo)) {
+    sel.value = previo;
+  } else if (nombres.length) {
+    const gActual = document.querySelector('[data-field-id="0|limpieza|es|grupo"]')?.value;
+    sel.value = nombres.includes(gActual) ? gActual : nombres[0];
+  }
+  actualizarPreviewGrupos();
+}
+
+function actualizarPreviewGrupos() {
+  const cont = document.getElementById('grupos-preview');
+  const grupos = _leerGruposModal().filter(g => g.nombre);
+  if (grupos.length < 2 || !SEMANAS_LIMPIEZA.length) {
+    cont.innerHTML = '<div class="text-slate-400">Agrega al menos 2 grupos para ver la rotación.</div>';
+    return;
+  }
+  const inicial = document.getElementById('grupos-inicial').value;
+  const invertido = document.getElementById('grupos-orden-enc').value === '1';
+  const idx0 = Math.max(0, grupos.findIndex(g => g.nombre === inicial));
+  const vueltaBase = invertido ? 1 : 0;
+
+  cont.innerHTML = SEMANAS_LIMPIEZA.map((s, i) => {
+    const turno = idx0 + i;
+    const g = grupos[turno % grupos.length];
+    const vuelta = vueltaBase + Math.floor(turno / grupos.length);
+    const encs = g.encs.filter(Boolean);
+    const leve = encs.length ? encs[vuelta % encs.length] : '—';
+    const prof = encs.length ? encs[(vuelta + 1) % encs.length] : '—';
+    const etiqueta = s.asamblea ? `${s.fecha} (Asamblea)` : s.fecha;
+    return `<div class="px-2.5 py-2 rounded-lg border border-emerald-200 bg-emerald-50/70 ${s.asamblea ? 'opacity-50' : ''}">
+      <div class="flex items-center justify-between font-bold text-emerald-900">
+        <span>${etiqueta}</span>
+        <span class="px-2 py-0.5 rounded-full bg-emerald-200 text-emerald-900 text-[10px]">${g.nombre}</span>
+      </div>
+      <div class="text-emerald-800 mt-0.5">Leve: <b>${leve}</b> · Profunda: <b>${prof}</b></div>
+    </div>`;
+  }).join('');
 }
 
 async function guardarGrupos() {
+  const errEl = document.getElementById('grupos-error');
+  errEl.classList.add('hidden');
+  const filas = _leerGruposModal().filter(g => g.nombre || g.encs.some(Boolean));
+  if (filas.length < 2) {
+    errEl.textContent = 'Debes configurar al menos 2 grupos de limpieza.';
+    errEl.classList.remove('hidden');
+    return;
+  }
   const orden = [], encargados = {};
-  document.querySelectorAll('#grupos-lista .grupo-fila').forEach(f => {
-    const g = f.querySelector('.grupo').value.trim();
-    if (!g) return;
-    orden.push(g);
-    encargados[g] = [...f.querySelectorAll('.enc')].map(i => i.value.trim()).filter(Boolean);
-  });
-  const inicio = document.getElementById('grupos-inicio').value;
+  for (const g of filas) {
+    if (!g.nombre) {
+      errEl.textContent = 'Todos los grupos deben tener un nombre.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const encs = g.encs.filter(Boolean);
+    if (encs.length < 2) {
+      errEl.textContent = `El grupo "${g.nombre}" debe tener sus 2 integrantes.`;
+      errEl.classList.remove('hidden');
+      return;
+    }
+    orden.push(g.nombre);
+    encargados[g.nombre] = encs.slice(0, 2);
+  }
+  const grupo_inicial = document.getElementById('grupos-inicial').value || orden[0];
+  const invertido = document.getElementById('grupos-orden-enc').value === '1';
   const btn = document.getElementById('btn-guardar-grupos');
   btn.disabled = true;
   try {
@@ -1228,19 +1480,36 @@ async function guardarGrupos() {
     });
     const resp = await fetch('/api/limpieza', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orden, encargados, inicio }),
+      body: JSON.stringify({
+        orden, encargados,
+        primer_lunes: PRIMER_LUNES_LIMPIEZA,
+        grupo_inicial,
+        invertido,
+      }),
     });
     const data = await resp.json();
     if (!data.ok) throw new Error(data.error);
     location.reload();
   } catch (e) {
-    alert('No se pudieron guardar los grupos: ' + e.message);
+    errEl.textContent = 'No se pudieron guardar los grupos: ' + e.message;
+    errEl.classList.remove('hidden');
     btn.disabled = false;
   }
 }
 
 (function iniciarLimpieza() {
-  CFG_LIMPIEZA.orden.forEach(g => agregarGrupo(g, CFG_LIMPIEZA.encargados[g] || []));
+  const ordenInicial = (CFG_LIMPIEZA.orden && CFG_LIMPIEZA.orden.length >= 2)
+    ? CFG_LIMPIEZA.orden
+    : ['Norte', 'Sur'];
+  ordenInicial.forEach(g => agregarGrupo(g, CFG_LIMPIEZA.encargados[g] || ['', '']));
+  const g0 = document.querySelector('[data-field-id="0|limpieza|es|grupo"]')?.value;
+  const e0 = document.querySelector('[data-field-id="0|limpieza|es|encargado"]')?.value;
+  if (g0 && ordenInicial.includes(g0)) {
+    document.getElementById('grupos-inicial').value = g0;
+    const encs = CFG_LIMPIEZA.encargados[g0] || [];
+    document.getElementById('grupos-orden-enc').value = (encs.length >= 2 && e0 === encs[1]) ? '1' : '0';
+  }
+  actualizarPreviewGrupos();
   document.getElementById('lista-personal').innerHTML = PERSONAL
     .filter(p => p.activo !== false)
     .map(p => `<option value="${p.nombre.replace(/"/g, '&quot;')}"></option>`).join('');

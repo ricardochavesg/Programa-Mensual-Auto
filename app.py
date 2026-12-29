@@ -509,6 +509,11 @@ def editar():
         paleta_banner=config.PALETA_BANNER,
         mostrar_limpieza=config.leer()["mostrar_limpieza"],
         cfg_limpieza=config.leer()["limpieza"],
+        primer_lunes=tabla["headers"][0]["lunes"] if tabla["headers"] else "",
+        semanas_limpieza=[
+            {"fecha": h["fecha"], "lunes": h["lunes"], "asamblea": h["asamblea"]}
+            for h in tabla["headers"]
+        ],
         dia_fds=config.leer()["dia_fds"],
         dia_reunion=config.leer()["dia_reunion"],
         dias_reunion=list(weekly_parser.DIAS_SEMANA),
@@ -661,13 +666,27 @@ def api_limpieza():
     """
     data = request.get_json(force=True)
     orden = [str(g).strip() for g in data.get("orden", []) if str(g).strip()]
-    if not orden:
-        return jsonify({"ok": False, "error": "Indica al menos un grupo"}), 400
-    inicio = str(data.get("inicio", "")).strip()
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", inicio):
-        return jsonify({"ok": False, "error": "Fecha de inicio inválida"}), 400
-    encargados = {g: [str(n).strip() for n in data.get("encargados", {}).get(g, []) if str(n).strip()]
-                  for g in orden}
+    if len(orden) < 2:
+        return jsonify({"ok": False, "error": "Indica al menos 2 grupos"}), 400
+    primer_lunes = str(data.get("primer_lunes", "")).strip()
+    grupo_inicial = str(data.get("grupo_inicial", "")).strip()
+    if primer_lunes and grupo_inicial:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", primer_lunes):
+            return jsonify({"ok": False, "error": "Fecha de referencia inválida"}), 400
+        inicio = limpieza.calcular_inicio(
+            date.fromisoformat(primer_lunes),
+            orden,
+            grupo_inicial,
+            bool(data.get("invertido")),
+        )
+    else:
+        inicio = str(data.get("inicio", "")).strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", inicio):
+            return jsonify({"ok": False, "error": "Fecha de inicio inválida"}), 400
+    encargados = {
+        g: [str(n).strip() for n in data.get("encargados", {}).get(g, []) if str(n).strip()][:2]
+        for g in orden
+    }
     cfg = config.guardar(limpieza={"orden": orden, "encargados": encargados, "inicio": inicio})
 
     programa = _estado.get("programa")
