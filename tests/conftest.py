@@ -78,13 +78,13 @@ def sembrar_personal(n_ancianos: int = 12, n_hermanos: int = 10, n_hermanas: int
     """Congregación de ejemplo con suficientes personas para cada rol."""
     logistica = ["Camara", "Zoom", "Acomodador"]
     ancianos = ["Presidente_ES", "Presidente_FDS", "Diamante_1", "Diamante_2", "Diamante_3",
-                "Oveja", "Libro", "Discurso_H", "Trigo", "Ayudante"]
+                "Oveja", "Libro", "Lector_Libro", "Discurso_H", "Trigo", "Ayudante"]
     for i in range(n_ancianos):
         roles = ancianos + logistica + (["Conductor_Atalaya"] if i == 0 else [])
         db.crear_persona(f"Anciano {i + 1:02d}", "H", roles, matrimonio_id=i + 1 if i < 3 else None)
     for i in range(n_hermanos):
         db.crear_persona(f"Hermano {i + 1:02d}", "H",
-                         logistica + ["Trigo", "Ayudante", "Discurso_H", "Diamante_3"])
+                         logistica + ["Trigo", "Ayudante", "Discurso_H", "Diamante_3", "Lector_Libro"])
     for i in range(n_hermanas):
         db.crear_persona(f"Hermana {i + 1:02d}", "M", ["Trigo", "Ayudante"],
                          matrimonio_id=i + 1 if i < 3 else None)

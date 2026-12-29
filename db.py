@@ -354,20 +354,25 @@ def lunes_de(d: date) -> date:
     return d - timedelta(days=d.weekday())
 
 
-def guardar_historial(filas: list[dict]) -> int:
+def guardar_historial(filas: list[dict], semanas_a_limpiar: Optional[list[str]] = None) -> int:
     """
-    Reemplaza el historial de las semanas incluidas en `filas`.
+    Reemplaza el historial de las semanas incluidas en `filas` y en
+    `semanas_a_limpiar` (útil al marcar una semana como asamblea: borra las
+    asignaciones anteriores de esa semana aunque no traiga filas nuevas).
     Cada fila: {semana, fecha, mes, reunion, seccion, rol, nombre}.
     Al reemplazar por semana, volver a generar el mismo mes no duplica registros.
     """
-    semanas = sorted({f["semana"] for f in filas})
+    semanas = sorted({f["semana"] for f in filas} | {s for s in (semanas_a_limpiar or ()) if s})
+    if not semanas:
+        return 0
     with conectar() as con:
         con.executemany("DELETE FROM historial WHERE semana = ?", [(s,) for s in semanas])
-        con.executemany(
-            "INSERT INTO historial (semana, fecha, mes, reunion, seccion, rol, nombre)"
-            " VALUES (:semana, :fecha, :mes, :reunion, :seccion, :rol, :nombre)",
-            filas,
-        )
+        if filas:
+            con.executemany(
+                "INSERT INTO historial (semana, fecha, mes, reunion, seccion, rol, nombre)"
+                " VALUES (:semana, :fecha, :mes, :reunion, :seccion, :rol, :nombre)",
+                filas,
+            )
     return len(filas)
 
 

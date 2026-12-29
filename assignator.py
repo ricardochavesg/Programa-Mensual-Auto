@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -60,7 +61,8 @@ ROLES_SIN_DESCANSO: frozenset = frozenset({"Camara", "Zoom", "Acomodador"})
 # Roles que se asignan en cada reunión
 ROLES_POR_REUNION: dict[str, frozenset] = {
     ES:  frozenset({"Presidente_ES", "Diamante_1", "Diamante_2", "Diamante_3", "Trigo",
-                    "Ayudante", "Discurso_H", "Oveja", "Libro", "Camara", "Zoom", "Acomodador"}),
+                    "Ayudante", "Discurso_H", "Oveja", "Libro", "Lector_Libro",
+                    "Camara", "Zoom", "Acomodador"}),
     FDS: frozenset({"Presidente_FDS", "Camara", "Zoom", "Acomodador"}),
 }
 
@@ -74,6 +76,83 @@ LOGISTICA = [
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Ausencias (parseo flexible)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_PATRON_RANGO_AUS = re.compile(
+    r"^(\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}-\d{1,2}-\d{1,2})"
+    r"\s*(?:-|–|\ba\b)\s*"
+    r"(\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}-\d{1,2}-\d{1,2})$",
+    re.IGNORECASE,
+)
+
+
+def _parsear_fecha_token(texto: str, anio_ref: int) -> Optional[date]:
+    """Parsea DD/MM, D/M, DD-MM, DD/MM/YY, DD/MM/YYYY o YYYY-MM-DD."""
+    t = texto.strip()
+    if not t:
+        return None
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", t)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    m = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?", t)
+    if m:
+        dia, mes = int(m.group(1)), int(m.group(2))
+        anio_raw = m.group(3)
+        if anio_raw is None:
+            anio = anio_ref
+        elif len(anio_raw) == 2:
+            anio = 2000 + int(anio_raw)
+        else:
+            anio = int(anio_raw)
+        try:
+            return date(anio, mes, dia)
+        except ValueError:
+            return None
+    return None
+
+
+def _coincide_ausencia_con_fechas(ausencias: set[str], fechas: list[date]) -> bool:
+    """True si alguna entrada de ausencia cubre alguna de las fechas objetivo."""
+    if not ausencias or not fechas:
+        return False
+    for entry in ausencias:
+        token = entry.strip()
+        if not token:
+            continue
+        m_rango = _PATRON_RANGO_AUS.fullmatch(token)
+        if m_rango:
+            t1, t2 = m_rango.group(1), m_rango.group(2)
+            for f in fechas:
+                d1 = _parsear_fecha_token(t1, f.year)
+                d2 = _parsear_fecha_token(t2, f.year)
+                if d1 and d2:
+                    if d2 < d1:
+                        # Cruce de año (ej. 28/12-03/01)
+                        try:
+                            d2_sig = date(d2.year + 1, d2.month, d2.day)
+                        except ValueError:
+                            d2_sig = d2
+                        try:
+                            d1_ant = date(d1.year - 1, d1.month, d1.day)
+                        except ValueError:
+                            d1_ant = d1
+                        if d1 <= f <= d2_sig or d1_ant <= f <= d2:
+                            return True
+                    elif d1 <= f <= d2:
+                        return True
+            continue
+        for f in fechas:
+            d = _parsear_fecha_token(token, f.year)
+            if d == f:
+                return True
+    return False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Modelo de datos
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -84,10 +163,12 @@ class Persona:
     roles:         set            # set[str]
     matrimonio_id: Optional[int]
     foto_path:     str
-    ausencias:     set            # set[str] de fechas "DD/MM" bloqueadas
+    ausencias:     set            # set[str] de fechas/rangos bloqueados
     activo:        bool           # False → excluido de toda asignación (bloqueador absoluto)
     # Carga por reunión durante el mes que se genera
-    mes:           Counter = field(default_factory=Counter)   # {ES: n, FDS: n}
+    mes:           Counter = field(default_factory=Counter)   # {ES: n, FDS: n} (total)
+    mes_partes:    Counter = field(default_factory=Counter)   # {ES: n, FDS: n} (sin logística)
+    mes_log:       Counter = field(default_factory=Counter)   # {ES: n, FDS: n} (solo logística)
     # Historial del mes anterior (leído de la base de datos)
     prev:          Counter = field(default_factory=Counter)   # {ES: n, FDS: n}
     prev_roles:    set     = field(default_factory=set)       # {(reunion, rol)}
@@ -131,16 +212,22 @@ class Assignator:
     ):
         self.personal = personal
         self._por_nombre = {p.nombre: p for p in personal}
-        self.semanas  = sorted(semanas, key=lambda s: s["fecha_reunion"] or date.min)
+        self.semanas  = sorted(semanas, key=lambda s: s["fecha_reunion"] or date.max)
 
         # ── Estado de semana (reiniciado cada semana) ──
         # _usados: cualquier asignación (no repetir persona en la misma reunión).
+        # _usos_semana: conteo de asignaciones en la reunión en curso (fallback Nivel 4).
         # _con_parte: solo partes que cuentan para el descanso (no logística).
         # _anterior: _con_parte de la semana pasada (regla de descanso).
-        self._usados: dict[str, set[str]]    = {ES: set(), FDS: set()}
-        self._con_parte: dict[str, set[str]] = {ES: set(), FDS: set()}
-        self._anterior: dict[str, set[str]]  = {ES: set(), FDS: set()}
-        self._fecha: dict[str, Optional[date]] = {ES: None, FDS: None}
+        self._usados: dict[str, set[str]]          = {ES: set(), FDS: set()}
+        self._usos_semana: dict[str, Counter[str]] = {ES: Counter(), FDS: Counter()}
+        self._con_parte: dict[str, set[str]]       = {ES: set(), FDS: set()}
+        self._anterior: dict[str, set[str]]        = {ES: set(), FDS: set()}
+        self._fecha: dict[str, Optional[date]]     = {ES: None, FDS: None}
+        self._semana_actual: Optional[dict]        = None
+        self._semana_siguiente: Optional[dict]     = None
+        self._avisos_locales: list[str]            = []
+        self._penalidades_semana: dict[str, int]   = {"nivel4": 0, "nivel3": 0, "pareja_rep": 0}
 
         # ── Estado de mes ──
         self._excepcion_hombre_pendiente = True
@@ -203,7 +290,9 @@ class Assignator:
         """Procesa todas las semanas y devuelve el programa mensual completo."""
         semanas_resultado = []
 
-        for semana in self.semanas:
+        for idx, semana in enumerate(self.semanas):
+            sig = self.semanas[idx + 1] if idx + 1 < len(self.semanas) else None
+            self._semana_siguiente = None if (sig and sig.get("asamblea")) else sig
             asignaciones = self._asignar_semana(semana)
             semanas_resultado.append({
                 "rango_fechas":  semana["rango_fechas"],
@@ -218,9 +307,10 @@ class Assignator:
             })
             # Las partes de esta semana pasan a ser "la semana anterior" (descanso).
             # La logística (Cámara, Zoom, Acomodador) es liviana: no cuenta.
-            self._anterior  = self._con_parte
-            self._usados    = {ES: set(), FDS: set()}
-            self._con_parte = {ES: set(), FDS: set()}
+            self._anterior     = self._con_parte
+            self._usados       = {ES: set(), FDS: set()}
+            self._usos_semana  = {ES: Counter(), FDS: Counter()}
+            self._con_parte    = {ES: set(), FDS: set()}
 
         resumen = self._generar_resumen_carga()
         self._imprimir_resumen_carga(resumen)
@@ -232,84 +322,295 @@ class Assignator:
         }
 
     # =========================================================================
+    # Snapshot / rollback para reintento local por semana
+    # =========================================================================
+
+    def _tomar_snapshot(self) -> dict:
+        return {
+            "personas": {
+                p.nombre: (dict(p.mes), dict(p.mes_partes), dict(p.mes_log), dict(p.ultima))
+                for p in self.personal
+            },
+            "excepcion": self._excepcion_hombre_pendiente,
+            "parejas_restantes": self._parejas_restantes_mes,
+            "historial_parejas": {k: set(v) for k, v in self._historial_parejas.items()},
+        }
+
+    def _restaurar_snapshot(self, snap: dict) -> None:
+        for p in self.personal:
+            mes, mes_partes, mes_log, ultima = snap["personas"][p.nombre]
+            p.mes = Counter(mes)
+            p.mes_partes = Counter(mes_partes)
+            p.mes_log = Counter(mes_log)
+            p.ultima = dict(ultima)
+        self._excepcion_hombre_pendiente = snap["excepcion"]
+        self._parejas_restantes_mes = snap["parejas_restantes"]
+        self._historial_parejas = defaultdict(
+            set, {k: set(v) for k, v in snap["historial_parejas"].items()}
+        )
+        self._usados = {ES: set(), FDS: set()}
+        self._usos_semana = {ES: Counter(), FDS: Counter()}
+        self._con_parte = {ES: set(), FDS: set()}
+        self._avisos_locales = []
+        self._penalidades_semana = {"nivel4": 0, "nivel3": 0, "pareja_rep": 0}
+
+    def _avisar(self, mensaje: str) -> None:
+        self._avisos_locales.append(mensaje)
+
+    # =========================================================================
     # Despacho por semana
     # =========================================================================
 
     def _asignar_semana(self, semana: dict) -> dict:
+        self._semana_actual = semana
         fecha_es = semana.get("fecha_reunion")
         inicio   = semana.get("fecha_inicio")
         self._fecha = {
             ES:  fecha_es,
             FDS: weekly_parser.calcular_dia_fds(db.lunes_de(inicio)) if inicio else fecha_es,
         }
-        partes = semana["partes"]
 
+        if semana.get("asamblea"):
+            return self._construir_resultado_vacio(semana, inicio)
+
+        snap_base = self._tomar_snapshot()
+        mejor: Optional[tuple] = None   # (score, resultado, snap_final, usados, usos, con_parte, avisos)
+
+        max_intentos = 7
+        for _ in range(max_intentos):
+            self._restaurar_snapshot(snap_base)
+            resultado = self._asignar_semana_intento(semana, inicio)
+            score = (
+                self._penalidades_semana["nivel4"],
+                self._penalidades_semana["nivel3"],
+                self._penalidades_semana["pareja_rep"],
+            )
+            if mejor is None or score < mejor[0]:
+                mejor = (
+                    score,
+                    resultado,
+                    self._tomar_snapshot(),
+                    {r: set(v) for r, v in self._usados.items()},
+                    {r: Counter(v) for r, v in self._usos_semana.items()},
+                    {r: set(v) for r, v in self._con_parte.items()},
+                    list(self._avisos_locales),
+                )
+            if score == (0, 0, 0):
+                break
+
+        assert mejor is not None
+        _, resultado, snap_final, usados, usos, con_parte, avisos = mejor
+        self._restaurar_snapshot(snap_final)
+        self._usados = usados
+        self._usos_semana = usos
+        self._con_parte = con_parte
+        for msg in avisos:
+            warnings.warn(msg, stacklevel=2)
+        return resultado
+
+    def _construir_resultado_vacio(self, semana: dict, inicio: Optional[date]) -> dict:
+        partes = semana["partes"]
         resultado: dict = {
             "tesoros": [
                 {"rol": p.get("rol", ""), "titulo": p.get("titulo", ""), "asignado": None}
                 for p in partes.get("tesoros", [])
             ],
-            "maestros":       [None] * len(partes.get("maestros", [])),
+            "maestros": [],
             "vida_cristiana": [
-                {"rol": p.get("rol", "Oveja"), "titulo": p.get("titulo", ""),
-                 "tipo": p.get("tipo", p.get("rol", "Oveja")), "asignado": None}
+                (
+                    {"rol": "Necesidades", "titulo": p.get("titulo", ""),
+                     "tipo": "Necesidades", "duracion": p.get("duracion", "")}
+                    if p.get("tipo") == "Necesidades"
+                    else {"rol": p.get("rol", "Oveja"), "titulo": p.get("titulo", ""),
+                          "tipo": p.get("tipo", p.get("rol", "Oveja")), "asignado": None}
+                )
                 for p in partes.get("vida_cristiana", [])
             ],
             "entre_semana":  {k: [None] * n for k, _, _, n in LOGISTICA},
             "fin_de_semana": {k: [None] * n for k, _, _, n in LOGISTICA},
             "limpieza":      limpieza.calcular(db.lunes_de(inicio) if inicio else None),
         }
-        if semana.get("asamblea"):
-            # Sin reunión en el Salón: nadie asignado (las partes quedan vacías
-            # por si luego se quita la asamblea y se asignan a mano).
-            for i, parte in enumerate(partes.get("maestros", [])):
-                tipo = parte.get("tipo", "Individual")
-                vacia = {"trigo": None, "ayudante": None} if tipo == "Pareja" else {"asignado": None}
-                resultado["maestros"][i] = {"titulo": parte.get("titulo", ""), "tipo": tipo, **vacia}
-            return resultado
+        for parte in partes.get("maestros", []):
+            tipo = parte.get("tipo", "Individual")
+            titulo = parte.get("titulo", "")
+            if tipo == "Pareja":
+                resultado["maestros"].append({"titulo": titulo, "tipo": tipo,
+                                              "trigo": None, "ayudante": None})
+            elif tipo == "Presidente":
+                resultado["maestros"].append({"titulo": titulo, "tipo": "Presidente",
+                                              "rol": "Presidente",
+                                              "duracion": parte.get("duracion", "")})
+            else:
+                rol = parte.get("rol") or ("Discurso_H" if tipo == "Discurso_H" else "Trigo")
+                resultado["maestros"].append({"titulo": titulo, "tipo": tipo,
+                                              "rol": rol, "asignado": None})
+        return resultado
 
-        # Cada tarea = (rol que determina la escasez, reunión, función que asigna)
-        tareas: list[tuple[str, str, Callable[[], None]]] = []
+    def _contar_disponibles_tarea(self, tarea: dict) -> int:
+        rol = tarea["rol"]
+        reunion = tarea["reunion"]
+        exento = rol in ROLES_SIN_DESCANSO
+        usados = self._usados[reunion]
+        anterior = self._anterior[reunion]
+        if tarea.get("es_pareja"):
+            pool_m = [
+                p for p in self.personal
+                if p.activo
+                and p.genero == "M"
+                and not self._esta_ausente(p, reunion)
+                and p.nombre not in usados
+                and p.nombre not in anterior
+                and ("Trigo" in p.roles or "Ayudante" in p.roles)
+            ]
+            trigos_m = sum(1 for p in pool_m if "Trigo" in p.roles)
+            ayus_m = sum(1 for p in pool_m if "Ayudante" in p.roles)
+            return min(trigos_m, ayus_m, len(pool_m) // 2)
+        pool = self._pool(rol, reunion, tarea.get("solo_genero"))
+        return sum(
+            1 for p in pool
+            if p.nombre not in usados and (exento or p.nombre not in anterior)
+        )
 
-        def _simple(destino: dict, rol: str, reunion: str, **kw):
+    def _ejecutar_mrv(self, tareas: list[dict]) -> None:
+        pendientes = list(tareas)
+        while pendientes:
+            demanda = Counter((t["reunion"], t["rol"]) for t in pendientes)
+
+            def clave(t: dict) -> tuple:
+                disp = self._contar_disponibles_tarea(t)
+                rem = max(1, demanda[(t["reunion"], t["rol"])])
+                return (disp / rem, disp, t.get("orden", 0))
+
+            idx = min(range(len(pendientes)), key=lambda i: clave(pendientes[i]))
+            tarea = pendientes.pop(idx)
+            tarea["run"]()
+
+    def _asignar_semana_intento(self, semana: dict, inicio: Optional[date]) -> dict:
+        partes = semana["partes"]
+        resultado = self._construir_resultado_vacio(semana, inicio)
+
+        tareas_partes_es: list[dict] = []
+        tareas_log_es: list[dict] = []
+        tareas_partes_fds: list[dict] = []
+        tareas_log_fds: list[dict] = []
+        orden = 0
+
+        def _next_orden() -> int:
+            nonlocal orden
+            val = orden
+            orden += 1
+            return val
+
+        def _simple(destino: dict, rol: str, reunion: str, clave_destino: str = "asignado",
+                    excluir_fn: Optional[Callable[[], set[str]]] = None, **kw):
             def run():
-                p = self._elegir(rol, reunion, **kw)
-                destino["asignado"] = p.nombre if p else None
+                excluir = excluir_fn() if excluir_fn else frozenset()
+                p = self._elegir(rol, reunion, excluir_en_parte=excluir, **kw)
+                destino[clave_destino] = p.nombre if p else None
             return run
 
         for parte in resultado["tesoros"]:
-            tareas.append((parte["rol"], ES, _simple(parte, parte["rol"], ES)))
+            tareas_partes_es.append({
+                "rol": parte["rol"], "reunion": ES, "orden": _next_orden(),
+                "run": _simple(parte, parte["rol"], ES),
+            })
 
+        # Detectar si esta semana conviene intentar la excepción mensual de pareja
+        parejas_indices = [
+            i for i, p in enumerate(partes.get("maestros", [])) if p.get("tipo") == "Pareja"
+        ]
+        idx_excepcion: Optional[int] = None
+        if parejas_indices and self._excepcion_hombre_pendiente:
+            ultima_sem_con_parejas = self._parejas_restantes_mes <= len(parejas_indices)
+            prob_semana = 1.0 - (0.75 ** len(parejas_indices))
+            if ultima_sem_con_parejas or random.random() < prob_semana:
+                idx_excepcion = random.choice(parejas_indices)
+
+        tarea_excepcion: Optional[dict] = None
         for i, parte in enumerate(partes.get("maestros", [])):
             tipo, titulo = parte.get("tipo", "Individual"), parte.get("titulo", "")
+            if tipo == "Presidente":
+                continue
             if tipo == "Pareja":
-                def run(i=i, titulo=titulo):
-                    resultado["maestros"][i] = self._asignar_pareja_trigo(titulo)
-                tareas.append(("Trigo", ES, run))
-            else:
-                destino = {"titulo": titulo, "tipo": tipo, "asignado": None}
-                resultado["maestros"][i] = destino
-                if tipo == "Discurso_H":
-                    tareas.append(("Discurso_H", ES,
-                                   _simple(destino, "Discurso_H", ES, solo_genero="H")))
-                else:
-                    tareas.append(("Trigo", ES, _simple(destino, "Trigo", ES)))
+                intentar_exc = (i == idx_excepcion)
 
-        for parte in resultado["vida_cristiana"]:
-            tareas.append((parte["rol"], ES, _simple(parte, parte["rol"], ES)))
+                def run(i=i, titulo=titulo, intentar_exc=intentar_exc):
+                    resultado["maestros"][i] = self._asignar_pareja_trigo(
+                        titulo, intentar_excepcion=intentar_exc
+                    )
+
+                t = {"rol": "Trigo", "reunion": ES, "es_pareja": True,
+                     "orden": _next_orden(), "run": run}
+                if intentar_exc:
+                    tarea_excepcion = t
+                else:
+                    tareas_partes_es.append(t)
+            else:
+                destino = resultado["maestros"][i]
+                rol_m = destino["rol"]
+                solo_g = "H" if tipo == "Discurso_H" else None
+                tareas_partes_es.append({
+                    "rol": rol_m, "reunion": ES, "solo_genero": solo_g,
+                    "orden": _next_orden(),
+                    "run": _simple(destino, rol_m, ES, solo_genero=solo_g),
+                })
+
+        tiene_pool_lector = self._tam_pool[(ES, "Lector_Libro")] > 0
+        for parte_in, parte in zip(partes.get("vida_cristiana", []), resultado["vida_cristiana"]):
+            if parte.get("tipo") == "Necesidades":
+                continue
+            rol_vc = parte["rol"]
+            tareas_partes_es.append({
+                "rol": rol_vc, "reunion": ES, "orden": _next_orden(),
+                "run": _simple(
+                    parte, rol_vc, ES,
+                    excluir_fn=lambda p=parte: {p["lector"]} if p.get("lector") else set(),
+                ),
+            })
+            if parte.get("tipo") == "Libro" and parte_in.get("con_lector") and tiene_pool_lector:
+                parte["lector"] = None
+                tareas_partes_es.append({
+                    "rol": "Lector_Libro", "reunion": ES, "orden": _next_orden(),
+                    "run": _simple(
+                        parte, "Lector_Libro", ES, clave_destino="lector",
+                        excluir_fn=lambda p=parte: {p["asignado"]} if p.get("asignado") else set(),
+                    ),
+                })
 
         for clave, rol_es, rol_fds, n in LOGISTICA:
             for reunion, rol, sec in ((ES, rol_es, "entre_semana"), (FDS, rol_fds, "fin_de_semana")):
                 for idx in range(n):
                     def run(sec=sec, clave=clave, idx=idx, rol=rol, reunion=reunion):
-                        p = self._elegir(rol, reunion)
+                        excluir = {x for x in resultado[sec][clave] if x}
+                        p = self._elegir(rol, reunion, excluir_en_parte=excluir)
                         resultado[sec][clave][idx] = p.nombre if p else None
-                    tareas.append((rol, reunion, run))
 
-        # Roles escasos primero (orden estable para empates)
-        tareas.sort(key=lambda t: len(self._pool(t[0], t[1])))
-        for _, _, run in tareas:
-            run()
+                    tarea = {"rol": rol, "reunion": reunion, "orden": _next_orden(), "run": run}
+                    if rol in ROLES_SIN_DESCANSO:
+                        (tareas_log_es if reunion == ES else tareas_log_fds).append(tarea)
+                    else:
+                        (tareas_partes_es if reunion == ES else tareas_partes_fds).append(tarea)
+
+        # Fase 1 ES: roles más escasos primero; si hay excepción mensual de pareja,
+        # se ejecuta justo después de roles de ancianos (antes de Lector/Diamante_3/Discurso_H)
+        if tarea_excepcion is not None:
+            escasos_primero = [
+                t for t in tareas_partes_es
+                if t["rol"] in ("Presidente_ES", "Oveja", "Libro", "Diamante_1", "Diamante_2")
+            ]
+            resto = [t for t in tareas_partes_es if t not in escasos_primero]
+            self._ejecutar_mrv(escasos_primero)
+            tarea_excepcion["run"]()
+            self._ejecutar_mrv(resto)
+        else:
+            self._ejecutar_mrv(tareas_partes_es)
+
+        # Fase 2 ES: logística
+        self._ejecutar_mrv(tareas_log_es)
+
+        # Fase 1 y 2 FDS (pool independiente)
+        self._ejecutar_mrv(tareas_partes_fds)
+        self._ejecutar_mrv(tareas_log_fds)
 
         return resultado
 
@@ -317,55 +618,146 @@ class Assignator:
     # MOTOR DE TRIGOS
     # =========================================================================
 
-    def _asignar_pareja_trigo(self, titulo: str) -> dict:
+    def _registrar_pareja(self, a: Persona, b: Persona) -> None:
+        """Registra la pareja de forma simétrica para no repetirla en ningún orden."""
+        self._historial_parejas[a.nombre].add(b.nombre)
+        self._historial_parejas[b.nombre].add(a.nombre)
+
+    def _intentar_par_mujeres(self, nivel: int) -> Optional[tuple[Persona, Persona]]:
+        """
+        Busca una pareja de mujeres (M + M) según el nivel:
+          Nivel 1: ambas libres, descansadas y sin haber salido juntas este mes.
+          Nivel 2: ambas libres y descansadas.
+          Nivel 3: ambas libres en la reunión (ignora descanso).
+        """
+        usados = self._usados[ES]
+        anterior = self._anterior[ES]
+        candidatas = [
+            p for p in self.personal
+            if p.activo
+            and p.genero == "M"
+            and not self._esta_ausente(p, ES)
+            and p.nombre not in usados
+            and (nivel == 3 or p.nombre not in anterior)
+        ]
+        trigos = sorted(
+            (p for p in candidatas if "Trigo" in p.roles),
+            key=lambda p: self._puntaje(p, "Trigo", ES),
+        )
+        mejor: Optional[tuple[tuple, Persona, Persona]] = None
+        for trigo in trigos:
+            ayus = [
+                p for p in candidatas
+                if "Ayudante" in p.roles
+                and p.nombre != trigo.nombre
+                and (nivel != 1 or p.nombre not in self._historial_parejas[trigo.nombre])
+            ]
+            if not ayus:
+                continue
+            ayu = min(
+                ayus,
+                key=lambda p: (
+                    p.nombre in self._historial_parejas[trigo.nombre],
+                    self._puntaje(p, "Ayudante", ES),
+                ),
+            )
+            rep = ayu.nombre in self._historial_parejas[trigo.nombre]
+            desc_viol = int(trigo.nombre in anterior) + int(ayu.nombre in anterior)
+            score = (
+                rep,
+                desc_viol,
+                self._puntaje(trigo, "Trigo", ES),
+                self._puntaje(ayu, "Ayudante", ES),
+            )
+            if mejor is None or score < mejor[0]:
+                mejor = (score, trigo, ayu)
+        return (mejor[1], mejor[2]) if mejor else None
+
+    def _asignar_pareja_trigo(self, titulo: str, intentar_excepcion: bool = False) -> dict:
         """
         Asigna Trigo + Ayudante con las siguientes reglas (en orden):
 
-        1. Excepción mensual: intenta matrimonio o pareja de hombres (una vez/mes).
-        2. Asignación normal: prioriza mujeres en ambos slots.
-        3. Historial de parejas: evita repetir compañero dentro del mes.
+        1. Excepción mensual (cuando corresponde): matrimonio o pareja de hombres.
+        2. Asignación normal: pareja coherente de mujeres (M + M) evitando repetir
+           compañera en el mes (en ambos sentidos).
+        3. Respaldo si no hay 2 mujeres libres: matrimonio o pareja de hombres.
+        4. Último recurso (Nivel 4 must-fill): evita misma persona y mezcla de género.
         """
         base = {"titulo": titulo, "tipo": "Pareja", "trigo": None, "ayudante": None}
+        self._parejas_restantes_mes = max(0, self._parejas_restantes_mes - 1)
 
         # ── Regla 1: excepción mensual ──
-        self._parejas_restantes_mes = max(0, self._parejas_restantes_mes - 1)
-        es_ultima_pareja = self._parejas_restantes_mes == 0
-        if self._excepcion_hombre_pendiente and (es_ultima_pareja or random.random() < 0.25):
+        if intentar_excepcion and self._excepcion_hombre_pendiente:
             excepcion = self._intentar_excepcion_hombre()
             if excepcion:
                 self._excepcion_hombre_pendiente = False
                 return {**base, **excepcion, "nota": "excepcion_mensual"}
 
-        # ── Regla 2 + 3: asignación normal con prioridad femenina ──
-        trigo = self._elegir("Trigo", ES, preferir_genero="M")
+        # ── Regla 2: pareja de mujeres (niveles 1 → 2 → 3) ──
+        for nivel in (1, 2, 3):
+            par = self._intentar_par_mujeres(nivel)
+            if par:
+                trigo, ayudante = par
+                if ayudante.nombre in self._historial_parejas[trigo.nombre]:
+                    self._penalidades_semana["pareja_rep"] += 1
+                if nivel == 3:
+                    for p_sel, rol_sel in ((trigo, "Trigo"), (ayudante, "Ayudante")):
+                        if p_sel.nombre in self._anterior[ES]:
+                            self._penalidades_semana["nivel3"] += 1
+                            self._avisar(
+                                f"[entre semana {self._fecha[ES]}] Rol='{rol_sel}': "
+                                f"no hay suficientes personas descansadas; '{p_sel.nombre}' "
+                                f"repite semana seguida."
+                            )
+                self._confirmar(trigo, "Trigo", ES)
+                self._confirmar(ayudante, "Ayudante", ES)
+                self._registrar_pareja(trigo, ayudante)
+                return {**base, "trigo": trigo.nombre, "ayudante": ayudante.nombre}
+
+        # ── Regla 3: no hay 2 mujeres libres → intentar matrimonio o pareja de hombres ──
+        excepcion = self._intentar_excepcion_hombre(permitir_sin_descanso=True)
+        if excepcion:
+            era_pendiente = self._excepcion_hombre_pendiente
+            if era_pendiente:
+                self._excepcion_hombre_pendiente = False
+            else:
+                self._avisar(
+                    f"[entre semana {self._fecha[ES]}] Pareja '{titulo}': no había 2 hermanas "
+                    f"disponibles; se asignó '{excepcion['trigo']}' y '{excepcion['ayudante']}'."
+                )
+            return {**base, **excepcion, "nota": "excepcion_mensual"}
+
+        # ── Regla 4: must-fill extremo ──
+        trigo = self._elegir("Trigo", ES)
         if not trigo:
             return base
-
         ayudante = self._elegir(
-            "Ayudante", ES, preferir_genero="M",
+            "Ayudante", ES,
+            preferir_genero=trigo.genero,
             evitar=self._historial_parejas[trigo.nombre],
+            excluir_en_parte={trigo.nombre},
         )
         if ayudante:
-            self._historial_parejas[trigo.nombre].add(ayudante.nombre)
-
+            self._registrar_pareja(trigo, ayudante)
         return {
             **base,
             "trigo":    trigo.nombre,
             "ayudante": ayudante.nombre if ayudante else None,
         }
 
-    def _intentar_excepcion_hombre(self) -> Optional[dict]:
+    def _intentar_excepcion_hombre(self, permitir_sin_descanso: bool = False) -> Optional[dict]:
         """
-        Intenta construir la pareja especial mensual:
+        Intenta construir la pareja especial:
           1ª opción: matrimonio disponible (H con Trigo + su esposa M con Ayudante)
           2ª opción: pareja de dos hombres (H Trigo + H Ayudante)
 
         Devuelve dict parcial {"trigo": ..., "ayudante": ...} o None.
         """
         def libre(p: Persona) -> bool:
+            desc_ok = permitir_sin_descanso or (p.nombre not in self._anterior[ES])
             return (p.activo and not self._esta_ausente(p, ES)
                     and p.nombre not in self._usados[ES]
-                    and p.nombre not in self._anterior[ES])
+                    and desc_ok)
 
         disponibles = [p for p in self.personal if libre(p)]
 
@@ -382,44 +774,106 @@ class Assignator:
             if hombre and mujer:
                 matrimonios.append((hombre, mujer))
 
-        if matrimonios:
+        hombre = mujer = None
+        # Preferir matrimonio solo si la esposa no supera en carga (evita spread > 1)
+        matrimonios_libres_carga = [
+            (h, m) for h, m in matrimonios
+            if m.mes_partes[ES] == 0 or not self._excepcion_hombre_pendiente
+        ]
+        if matrimonios_libres_carga:
             hombre, mujer = min(
-                matrimonios,
-                key=lambda t: (self._puntaje(t[0], "Trigo", ES), self._puntaje(t[1], "Ayudante", ES)),
+                matrimonios_libres_carga,
+                key=lambda t: (
+                    int(t[0].nombre in self._anterior[ES]) + int(t[1].nombre in self._anterior[ES]),
+                    t[1].nombre in self._historial_parejas[t[0].nombre],
+                    self._puntaje(t[0], "Trigo", ES),
+                    self._puntaje(t[1], "Ayudante", ES),
+                ),
             )
         else:
             # ─ Buscar pareja de hombres ─
             hombres_trigo = sorted(
                 (p for p in disponibles if p.genero == "H" and "Trigo" in p.roles),
-                key=lambda p: self._puntaje(p, "Trigo", ES),
+                key=lambda p: (p.nombre in self._anterior[ES], self._puntaje(p, "Trigo", ES)),
             )
-            hombre = mujer = None
             for trigo_h in hombres_trigo:
                 ayudantes_h = [p for p in disponibles
                                if p.genero == "H" and "Ayudante" in p.roles
                                and p.nombre != trigo_h.nombre]
                 if ayudantes_h:
                     hombre = trigo_h
-                    mujer  = min(ayudantes_h, key=lambda p: self._puntaje(p, "Ayudante", ES))
+                    mujer = min(
+                        ayudantes_h,
+                        key=lambda p: (
+                            p.nombre in self._anterior[ES],
+                            p.nombre in self._historial_parejas[trigo_h.nombre],
+                            self._puntaje(p, "Ayudante", ES),
+                        ),
+                    )
                     break
+            if hombre is None and matrimonios:
+                # Si no hubo pareja de hombres, aceptar cualquier matrimonio disponible
+                hombre, mujer = min(
+                    matrimonios,
+                    key=lambda t: (
+                        int(t[0].nombre in self._anterior[ES]) + int(t[1].nombre in self._anterior[ES]),
+                        t[1].nombre in self._historial_parejas[t[0].nombre],
+                        self._puntaje(t[1], "Ayudante", ES),
+                        self._puntaje(t[0], "Trigo", ES),
+                    ),
+                )
             if hombre is None:
                 return None  # no fue posible la excepción
 
+        if mujer.nombre in self._historial_parejas[hombre.nombre]:
+            self._penalidades_semana["pareja_rep"] += 1
+        for p_sel, rol_sel in ((hombre, "Trigo"), (mujer, "Ayudante")):
+            if p_sel.nombre in self._anterior[ES]:
+                self._penalidades_semana["nivel3"] += 1
+                self._avisar(
+                    f"[entre semana {self._fecha[ES]}] Rol='{rol_sel}': "
+                    f"no hay suficientes personas descansadas; '{p_sel.nombre}' repite semana seguida."
+                )
+
         self._confirmar(hombre, "Trigo", ES)
         self._confirmar(mujer, "Ayudante", ES)
-        self._historial_parejas[hombre.nombre].add(mujer.nombre)
+        self._registrar_pareja(hombre, mujer)
         return {"trigo": hombre.nombre, "ayudante": mujer.nombre}
 
     # =========================================================================
     # Selección genérica
     # =========================================================================
 
+    def _fechas_semana(self, semana: dict, reunion: str) -> list[date]:
+        fechas: list[date] = []
+        fecha_es = semana.get("fecha_reunion")
+        inicio = semana.get("fecha_inicio")
+        lunes = db.lunes_de(inicio) if inicio else (db.lunes_de(fecha_es) if fecha_es else None)
+        fecha_es_reg = weekly_parser.calcular_dia_reunion(lunes, visita=False) if lunes else None
+        fecha_fds = weekly_parser.calcular_dia_fds(lunes) if lunes else fecha_es
+        if reunion == ES:
+            for f in (fecha_es, lunes, fecha_es_reg):
+                if f and f not in fechas:
+                    fechas.append(f)
+        else:
+            for f in (fecha_fds, fecha_es, lunes):
+                if f and f not in fechas:
+                    fechas.append(f)
+        return fechas
+
+    def _ausente_en_semana(self, persona: Persona, reunion: str, semana: Optional[dict]) -> bool:
+        if not persona.ausencias or semana is None:
+            return False
+        return _coincide_ausencia_con_fechas(persona.ausencias, self._fechas_semana(semana, reunion))
+
     def _esta_ausente(self, persona: Persona, reunion: str) -> bool:
         """True si la persona marcó como ausencia la fecha de esa reunión (o su semana)."""
         if not persona.ausencias:
             return False
-        fechas = {self._fecha[reunion]} | ({self._fecha[ES]} if reunion == FDS else set())
-        return any(f and f"{f.day:02d}/{f.month:02d}" in persona.ausencias for f in fechas)
+        if self._semana_actual is not None:
+            return self._ausente_en_semana(persona, reunion, self._semana_actual)
+        fechas = [f for f in (self._fecha[reunion], self._fecha[ES] if reunion == FDS else None) if f]
+        return _coincide_ausencia_con_fechas(persona.ausencias, fechas)
 
     def _pool(self, rol: str, reunion: str, solo_genero: Optional[str] = None) -> list[Persona]:
         """Candidatos posibles: rol + activo + no ausente (bloqueadores permanentes)."""
@@ -437,8 +891,7 @@ class Assignator:
     def _escasez_otros_roles(self, p: Persona, rol: str, reunion: str) -> int:
         """
         Tamaño del pool más pequeño entre los OTROS roles (no logística) de la
-        persona. Un número bajo = la persona hace falta en un rol escaso, así
-        que conviene no gastarla en roles que muchos pueden cubrir.
+        persona. Un número bajo = la persona hace falta en un rol escaso.
         """
         return min(
             (self._tam_pool[(reunion, r)] for r in p.roles & ROLES_POR_REUNION[reunion]
@@ -448,9 +901,21 @@ class Assignator:
 
     def _puntaje(self, p: Persona, rol: str, reunion: str) -> tuple:
         """Menor = mejor candidato."""
+        es_log = rol in ROLES_SIN_DESCANSO
+        carga_tipo = p.mes_log[reunion] if es_log else p.mes_partes[reunion]
+        ausente_prox = (
+            (not es_log)
+            and (self._semana_siguiente is not None)
+            and self._ausente_en_semana(p, reunion, self._semana_siguiente)
+        )
+        tam_actual = self._tam_pool[(reunion, rol)] or 10_000
+        min_otro = self._escasez_otros_roles(p, rol, reunion)
+        reservar = 1 if (min_otro < tam_actual and (es_log or tam_actual - min_otro >= 4)) else 0
         return (
-            p.mes[reunion],                          # menos asignaciones este mes
-            -self._escasez_otros_roles(p, rol, reunion),  # reservar a quien cubre roles escasos
+            carga_tipo,                              # menos asignaciones del mismo tipo este mes
+            0 if ausente_prox else 1,                # aprovechar a quien estará ausente la próxima semana
+            reservar,                                # reservar a quien cubre roles mucho más escasos
+            p.mes[reunion],                          # menos asignaciones totales este mes en la reunión
             (reunion, rol) in p.prev_roles,          # no repetir el rol del mes anterior
             p.prev[reunion],                         # menos asignaciones el mes anterior
             p.ultima.get(reunion, date.min),         # más tiempo sin participar
@@ -464,6 +929,7 @@ class Assignator:
         solo_genero: Optional[str] = None,
         preferir_genero: Optional[str] = None,
         evitar: frozenset | set = frozenset(),
+        excluir_en_parte: frozenset | set = frozenset(),
     ) -> Optional[Persona]:
         """
         Elige una persona con el rol dado aplicando niveles de relajación para
@@ -471,8 +937,8 @@ class Assignator:
 
           Nivel 1: libre en esta reunión + descansó la semana pasada + no en `evitar`.
           Nivel 2: libre en esta reunión + descansó.
-          Nivel 3: libre en esta reunión (ignora descanso).
-          Nivel 4: cualquiera con el rol (repite persona en la reunión, con aviso).
+          Nivel 3: libre en esta reunión (ignora descanso, con aviso).
+          Nivel 4: cualquiera con el rol (evita misma parte si hay ≥ 2, con aviso).
 
         Si hay `preferir_genero`, los niveles 1-3 se intentan primero solo con
         ese género. Ausencias e Inactivos NUNCA se relajan.
@@ -482,11 +948,10 @@ class Assignator:
         etiqueta = "entre semana" if reunion == ES else "fin de semana"
 
         if not pool:
-            warnings.warn(
+            self._avisar(
                 f"[{etiqueta}] Sin candidatos para rol='{rol}'"
                 + (f", género='{solo_genero}'" if solo_genero else "")
-                + ". Revisa los roles en el Catálogo.",
-                stacklevel=2,
+                + ". Revisa los roles en el Catálogo."
             )
             return None
 
@@ -494,29 +959,44 @@ class Assignator:
         anterior = self._anterior[reunion]
         exento   = rol in ROLES_SIN_DESCANSO
 
-        niveles: list[Callable[[Persona], bool]] = [
-            lambda p: p.nombre not in usados and (exento or p.nombre not in anterior)
-                      and p.nombre not in evitar,
-            lambda p: p.nombre not in usados and (exento or p.nombre not in anterior),
-            lambda p: p.nombre not in usados,
+        niveles: list[tuple[int, Callable[[Persona], bool]]] = [
+            (1, lambda p: p.nombre not in usados and (exento or p.nombre not in anterior)
+                          and p.nombre not in evitar and p.nombre not in excluir_en_parte),
+            (2, lambda p: p.nombre not in usados and (exento or p.nombre not in anterior)
+                          and p.nombre not in excluir_en_parte),
+            (3, lambda p: p.nombre not in usados and p.nombre not in excluir_en_parte),
         ]
         filtros_genero = ([lambda p: p.genero == preferir_genero] if preferir_genero else []) \
                          + [lambda p: True]
 
         for por_genero in filtros_genero:
-            for nivel in niveles:
+            for num_nivel, nivel in niveles:
                 candidatos = [p for p in pool if por_genero(p) and nivel(p)]
                 if candidatos:
                     elegido = min(candidatos, key=lambda p: self._puntaje(p, rol, reunion))
+                    if num_nivel == 3 and not exento and elegido.nombre in anterior:
+                        self._penalidades_semana["nivel3"] += 1
+                        self._avisar(
+                            f"[{etiqueta} {self._fecha[reunion]}] Rol='{rol}': "
+                            f"no hay suficientes personas descansadas; '{elegido.nombre}' "
+                            f"repite semana seguida."
+                        )
                     self._confirmar(elegido, rol, reunion)
                     return elegido
 
-        # Nivel 4: must-fill — repetir persona en la misma reunión
-        elegido = min(pool, key=lambda p: (self._puntaje(p, rol, reunion)))
-        warnings.warn(
+        # Nivel 4: must-fill — evitar repetir en la misma parte si hay alternativa
+        elegido = min(
+            pool,
+            key=lambda p: (
+                p.nombre in excluir_en_parte,
+                self._usos_semana[reunion][p.nombre],
+                self._puntaje(p, rol, reunion),
+            ),
+        )
+        self._penalidades_semana["nivel4"] += 1
+        self._avisar(
             f"[{etiqueta} {self._fecha[reunion]}] Rol='{rol}': no hay suficientes personas "
-            f"libres; '{elegido.nombre}' queda con más de una parte.",
-            stacklevel=2,
+            f"libres; '{elegido.nombre}' queda con más de una parte."
         )
         self._confirmar(elegido, rol, reunion)
         return elegido
@@ -524,9 +1004,13 @@ class Assignator:
     def _confirmar(self, persona: Persona, rol: str, reunion: str) -> None:
         """Suma carga del mes y marca como asignado en la reunión en curso."""
         persona.mes[reunion] += 1
-        self._usados[reunion].add(persona.nombre)
-        if rol not in ROLES_SIN_DESCANSO:
+        if rol in ROLES_SIN_DESCANSO:
+            persona.mes_log[reunion] += 1
+        else:
+            persona.mes_partes[reunion] += 1
             self._con_parte[reunion].add(persona.nombre)
+        self._usados[reunion].add(persona.nombre)
+        self._usos_semana[reunion][persona.nombre] += 1
         if self._fecha[reunion]:
             persona.ultima[reunion] = self._fecha[reunion]
 
@@ -584,18 +1068,24 @@ def filas_historial(programa: dict) -> list[dict]:
             add(ES, f_es, "tesoros", parte.get("rol", "Diamante"), parte.get("asignado"))
         for parte in asig.get("maestros", []):
             tipo = parte.get("tipo", "Individual")
+            if tipo == "Presidente":
+                continue
             if tipo == "Pareja":
                 add(ES, f_es, "maestros", "Trigo", parte.get("trigo"))
                 add(ES, f_es, "maestros", "Ayudante", parte.get("ayudante"))
             else:
-                add(ES, f_es, "maestros", "Discurso_H" if tipo == "Discurso_H" else "Trigo",
-                    parte.get("asignado"))
+                rol_m = parte.get("rol") or ("Discurso_H" if tipo == "Discurso_H" else "Trigo")
+                add(ES, f_es, "maestros", rol_m, parte.get("asignado"))
             n = 0
             while f"extra_{n}" in parte:
                 add(ES, f_es, "maestros", "Ayudante", parte[f"extra_{n}"])
                 n += 1
         for parte in asig.get("vida_cristiana", []):
+            if parte.get("tipo") == "Necesidades":
+                continue
             add(ES, f_es, "vida_cristiana", parte.get("rol", "Oveja"), parte.get("asignado"))
+            if parte.get("lector"):
+                add(ES, f_es, "vida_cristiana", "Lector_Libro", parte["lector"])
             n = 0
             while f"extra_{n}" in parte:
                 add(ES, f_es, "vida_cristiana", "Lector_Libro", parte[f"extra_{n}"])

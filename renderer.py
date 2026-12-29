@@ -216,14 +216,14 @@ def _build_foto_map() -> dict[str, Optional[str]]:
 def _extraer_personas_parte(parte: dict) -> list:
     """
     Extrae todos los nombres de persona de una parte en orden canónico:
-      trigo → asignado → ayudante → extra_0 → extra_1 → …
+      trigo → asignado → lector → ayudante → extra_0 → extra_1 → …
 
     Omite cualquier campo cuyo valor sea None, null o string vacío,
     evitando círculos vacíos en la imagen final.
     Garantiza devolver al menos [None] si no hay nadie asignado.
     """
     personas: list[str] = []
-    for campo in ("trigo", "asignado", "ayudante"):
+    for campo in ("trigo", "asignado", "lector", "ayudante"):
         if campo in parte:
             v = parte[campo]
             if v:  # ignorar None y string vacío
@@ -336,29 +336,62 @@ def _normalizar(programa: dict, foto_map: dict, mostrar_limpieza: bool = True) -
         for s in semanas:
             partes = s["asignaciones"]["maestros"]
             if i < len(partes):
-                parte  = partes[i]
-                nombres = _extraer_personas_parte(parte)
-                celdas.append([_persona_celda(n, foto_map) for n in nombres])
+                parte = partes[i]
+                if parte.get("tipo") == "Presidente":
+                    celdas.append([{
+                        "es_fijo":  True,
+                        "texto":    "Presidente",
+                        "duracion": parte.get("duracion") or "",
+                        "vacio":    False,
+                    }])
+                else:
+                    nombres = _extraer_personas_parte(parte)
+                    celdas.append([_persona_celda(n, foto_map) for n in nombres])
             else:
-                celdas.append([_persona_celda(None, foto_map)])
+                celdas.append([{"sin_parte": True, "vacio": False}])
 
         _fila("maestros", "", trigo_num, "", celdas)
         trigo_num += 1
 
     # ── Vida Cristiana ───────────────────────────────────────────────────────
-    # Estructura uniforme: cada parte tiene siempre un campo 'asignado'.
-    max_vc    = max((len(s["asignaciones"]["vida_cristiana"]) for s in semanas), default=0)
+    # Alinear siempre Estudio del libro en la última fila de la sección.
+    prevs_por_sem = [
+        [p for p in s["asignaciones"]["vida_cristiana"] if p.get("tipo") != "Libro"]
+        for s in semanas
+    ]
+    libs_por_sem = [
+        [p for p in s["asignaciones"]["vida_cristiana"] if p.get("tipo") == "Libro"]
+        for s in semanas
+    ]
+    max_prev  = max((len(p) for p in prevs_por_sem), default=0)
+    max_lib   = max((len(l) for l in libs_por_sem), default=0)
     oveja_num = 1
-    for i in range(max_vc):
-        celdas = []
-        for s in semanas:
-            partes = s["asignaciones"]["vida_cristiana"]
-            if i < len(partes):
-                nombres = _extraer_personas_parte(partes[i])
-                celdas.append([_persona_celda(n, foto_map) for n in nombres])
-            else:
-                celdas.append([_persona_celda(None, foto_map)])
 
+    def _celda_vc(parte: dict) -> list[dict]:
+        if parte.get("tipo") == "Necesidades":
+            return [{
+                "es_necesidades": True,
+                "texto":          "Necesidades",
+                "duracion":       parte.get("duracion") or "",
+                "vacio":          False,
+            }]
+        return [_persona_celda(n, foto_map) for n in _extraer_personas_parte(parte)]
+
+    for k in range(max_prev):
+        celdas = [
+            _celda_vc(prevs_por_sem[si][k]) if k < len(prevs_por_sem[si])
+            else [{"sin_parte": True, "vacio": False}]
+            for si in range(len(semanas))
+        ]
+        _fila("vida_cristiana", "", oveja_num, "", celdas)
+        oveja_num += 1
+
+    for k in range(max_lib):
+        celdas = [
+            _celda_vc(libs_por_sem[si][k]) if k < len(libs_por_sem[si])
+            else [{"sin_parte": True, "vacio": False}]
+            for si in range(len(semanas))
+        ]
         _fila("vida_cristiana", "", oveja_num, "", celdas)
         oveja_num += 1
 

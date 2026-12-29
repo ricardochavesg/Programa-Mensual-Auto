@@ -32,6 +32,20 @@ MESES = {
 # Partes numeradas: "4. Empiece conversaciones", "8. Estudio bíblico..."
 _PARTE_NUMERADA = re.compile(r"^\d+\.")
 
+# Necesidades de la congregación / locales y su duración (ej. "(15 mins.)", "(8 minutos)")
+_NECESIDADES_PATTERN = re.compile(r"necesidades\s+(?:de\s+la\s+congregaci[oó]n|locales)", re.IGNORECASE)
+_DURACION_PATTERN    = re.compile(r"\(\s*\d+\s*(?:mins?\.?|minutos?)\s*\)", re.IGNORECASE)
+
+# Clasificación por descripción del párrafo siguiente
+_PRESIDENTE_DESC     = re.compile(r"a\s+cargo\s+del\s+presidente", re.IGNORECASE)
+_ANALISIS_DESC       = re.compile(r"an[aá]lisis\s+con\s+el\s+auditorio", re.IGNORECASE)
+_ESCENIFICACION_DESC = re.compile(r"\bescenificaci[oó]n\b|\bescenifica\b", re.IGNORECASE)
+_DISCURSO_DESC       = re.compile(
+    r"^(?:\(\s*\d+\s*(?:mins?\.?|minutos?)\s*\)\s*)?discurso\s*(?:\.|$)",
+    re.IGNORECASE,
+)
+_ESTUDIO_BIBLICO_TITULO = re.compile(r"estudio\s+b[ií]blico", re.IGNORECASE)
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Utilidades de fecha
@@ -162,22 +176,36 @@ PALABRAS_INDIVIDUAL = re.compile(r"creencia|explique\s+sus\s+creencias?", re.IGN
 PALABRAS_DISCURSO   = re.compile(r"discurso", re.IGNORECASE)
 
 
-def clasificar_parte_maestros(titulo: str) -> dict:
+def clasificar_parte_maestros(titulo: str, descripcion: str = "") -> dict:
     """
-    Clasifica una parte de Maestros en:
+    Clasifica una parte de Maestros usando la descripción del párrafo siguiente
+    (cuando está disponible) y el título como respaldo:
+      'Presidente' → a cargo del presidente de la reunión (no asigna persona extra)
+      'Analisis'   → análisis con el auditorio (rol 'Oveja')
       'Pareja'     → 2 personas (Alumno + Ayudante)
-      'Individual' → 1 persona
       'Discurso_H' → 1 persona, debe ser hombre
+      'Individual' → 1 persona (rol 'Trigo')
     """
+    desc = descripcion or ""
+    if _PRESIDENTE_DESC.search(desc):
+        m = _DURACION_PATTERN.search(desc) or _DURACION_PATTERN.search(titulo)
+        return {
+            "tipo":     "Presidente",
+            "rol":      "Presidente",
+            "titulo":   titulo,
+            "duracion": m.group(0) if m else "",
+        }
+    if _ANALISIS_DESC.search(desc):
+        return {"tipo": "Analisis", "rol": "Oveja", "titulo": titulo}
+    if _ESCENIFICACION_DESC.search(desc):
+        return {"tipo": "Pareja", "titulo": titulo}
+    if _DISCURSO_DESC.search(desc) or PALABRAS_DISCURSO.search(titulo):
+        return {"tipo": "Discurso_H", "rol": "Discurso_H", "titulo": titulo}
     if PALABRAS_PAREJA.search(titulo):
-        tipo = "Pareja"
-    elif PALABRAS_INDIVIDUAL.search(titulo):
-        tipo = "Individual"
-    elif PALABRAS_DISCURSO.search(titulo):
-        tipo = "Discurso_H"
-    else:
-        tipo = "Individual"
-    return {"tipo": tipo, "titulo": titulo}
+        return {"tipo": "Pareja", "titulo": titulo}
+    if PALABRAS_INDIVIDUAL.search(titulo):
+        return {"tipo": "Individual", "rol": "Trigo", "titulo": titulo}
+    return {"tipo": "Individual", "rol": "Trigo", "titulo": titulo}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -187,8 +215,8 @@ def clasificar_parte_maestros(titulo: str) -> dict:
 LFB_PATTERN = re.compile(r"\blfb\b", re.IGNORECASE)
 
 
-def clasificar_estudio_biblico(titulo: str) -> dict:
-    if LFB_PATTERN.search(titulo):
+def clasificar_estudio_biblico(titulo: str, descripcion: str = "") -> dict:
+    if LFB_PATTERN.search(f"{titulo} {descripcion or ''}"):
         return {"tipo": "Estudio_LFB",    "titulo": titulo, "personas": 1}
     return     {"tipo": "Estudio_Normal", "titulo": titulo, "personas": 2}
 
@@ -235,7 +263,8 @@ def _extraer_secciones_articulo(soup) -> dict[str, list[str]]:
         "vida_cristiana": ["vida cristiana", "nuestra vida"],
     }
 
-    resultado: dict[str, list[str]] = {}
+    resultado: dict[str, list[str] | dict[str, list[str]]] = {}
+    descripciones: dict[str, list[str]] = {}
     seccion_actual: str | None = None
 
     for tag in article.find_all(["h2", "h3"]):
@@ -248,12 +277,31 @@ def _extraer_secciones_articulo(soup) -> dict[str, list[str]]:
                 if any(p in texto_lower for p in palabras):
                     seccion_actual = clave
                     resultado.setdefault(clave, [])
+                    descripciones.setdefault(clave, [])
                     break
 
         elif tag.name == "h3" and seccion_actual:
             if _PARTE_NUMERADA.match(texto):
+                sib = tag.find_next_sibling()
+                desc = (
+                    sib.get_text(" ", strip=True)
+                    if sib and sib.name not in ("h2", "h3")
+                    else ""
+                )
+                if (
+                    seccion_actual == "vida_cristiana"
+                    and _NECESIDADES_PATTERN.search(texto)
+                    and not _DURACION_PATTERN.search(texto)
+                    and desc
+                ):
+                    m = _DURACION_PATTERN.search(desc)
+                    if m:
+                        texto = f"{texto} {m.group(0)}"
                 resultado[seccion_actual].append(texto)
+                descripciones[seccion_actual].append(desc)
 
+    if resultado:
+        resultado["descripciones"] = descripciones
     return resultado
 
 
@@ -270,43 +318,58 @@ def parsear_tesoros(items: list[str]) -> list[dict]:
     ]
 
 
-def parsear_maestros(items: list[str]) -> list[dict]:
-    """Clasifica cada parte de Maestros según su contenido."""
+def parsear_maestros(items: list[str], descripciones: Optional[list[str]] = None) -> list[dict]:
+    """Clasifica cada parte de Maestros según su contenido y descripción."""
     partes = []
-    for titulo in items:
-        c = clasificar_parte_maestros(titulo)
+    for i, titulo in enumerate(items):
+        desc = descripciones[i] if descripciones and i < len(descripciones) else ""
+        c = clasificar_parte_maestros(titulo, desc)
         c["seccion"] = "Maestros"
         partes.append(c)
     return partes
 
 
-def parsear_vida_cristiana(items: list[str]) -> list[dict]:
+def parsear_vida_cristiana(items: list[str], descripciones: Optional[list[str]] = None) -> list[dict]:
     """
-    Regla del Libro:
-      · El ÚLTIMO h3 numerado de la sección → tipo 'Libro', rol 'Libro'.
-      · Todos los anteriores               → tipo 'Oveja',  rol 'Oveja'.
-
-    Esta regla es independiente del número de partes capturadas,
-    lo que hace el parser 100 % dinámico ante cualquier estructura HTML.
+    Regla de Vida Cristiana:
+      · Cualquier parte que coincida con Necesidades → tipo 'Necesidades',
+        incluso si fuera la última o única parte.
+      · La última parte (si no es Necesidades) → tipo 'Libro', rol 'Libro',
+        con indicador 'con_lector' según clasificar_estudio_biblico() (LFB = 1 persona).
+      · Todas las anteriores → tipo 'Oveja', rol 'Oveja'.
     """
     if not items:
         return []
 
     partes = []
-    for titulo in items[:-1]:          # todas excepto la última → Oveja
-        partes.append({
-            "rol":     "Oveja",
-            "titulo":  titulo,
-            "tipo":    "Oveja",
-            "seccion": "Vida Cristiana",
-        })
-
-    partes.append({                    # última → Libro
-        "rol":     "Libro",
-        "titulo":  items[-1],
-        "tipo":    "Libro",
-        "seccion": "Vida Cristiana",
-    })
+    ultimo_idx = len(items) - 1
+    for i, titulo in enumerate(items):
+        desc = descripciones[i] if descripciones and i < len(descripciones) else ""
+        if _NECESIDADES_PATTERN.search(titulo):
+            m = _DURACION_PATTERN.search(titulo) or _DURACION_PATTERN.search(desc)
+            partes.append({
+                "rol":      "Necesidades",
+                "titulo":   titulo,
+                "tipo":     "Necesidades",
+                "duracion": m.group(0) if m else "",
+                "seccion":  "Vida Cristiana",
+            })
+        elif i == ultimo_idx:
+            estudio = clasificar_estudio_biblico(titulo, desc)
+            partes.append({
+                "rol":        "Libro",
+                "titulo":     titulo,
+                "tipo":       "Libro",
+                "con_lector": estudio["personas"] == 2,
+                "seccion":    "Vida Cristiana",
+            })
+        else:
+            partes.append({
+                "rol":     "Oveja",
+                "titulo":  titulo,
+                "tipo":    "Oveja",
+                "seccion": "Vida Cristiana",
+            })
     return partes
 
 
@@ -389,9 +452,15 @@ def construir_semana(
     fecha_reunion = calcular_dia_reunion(fecha_inicio) if fecha_inicio else None
     fecha_exacta  = formatear_fecha_exacta(fecha_reunion) if fecha_reunion else ""
 
+    descripciones = secciones.get("descripciones", {})
+    if not isinstance(descripciones, dict):
+        descripciones = {}
     tesoros        = parsear_tesoros(secciones.get("tesoros", []))
-    maestros       = parsear_maestros(secciones.get("maestros", []))
-    vida_cristiana = parsear_vida_cristiana(secciones.get("vida_cristiana", []))
+    maestros       = parsear_maestros(secciones.get("maestros", []), descripciones.get("maestros"))
+    vida_cristiana = parsear_vida_cristiana(
+        secciones.get("vida_cristiana", []),
+        descripciones.get("vida_cristiana"),
+    )
 
     if not (tesoros or maestros or vida_cristiana):
         print(f"  [WARN] No se extrajeron partes de {nombre}. "

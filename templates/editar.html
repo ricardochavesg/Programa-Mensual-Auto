@@ -313,6 +313,33 @@
               </div>
             </div>
 
+            {% elif celda and celda[0].es_necesidades %}
+            {# Necesidades de la congregación: sin asignación de persona, muestra texto y duración #}
+            <div class="inline-flex flex-col items-center gap-1 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50/80">
+              <span class="text-sm font-extrabold text-rose-900">Necesidades</span>
+              <input type="text"
+                     data-field-id="{{ celda[0].field_id }}"
+                     value="{{ celda[0].duracion }}"
+                     placeholder="(15 mins.)"
+                     class="slot-value w-24 text-center text-xs font-bold text-rose-800 bg-transparent
+                            border-b border-dashed border-rose-300 focus:outline-none focus:border-rose-600">
+            </div>
+
+            {% elif celda and celda[0].es_fijo %}
+            {# Parte a cargo del presidente de la reunión: sin asignación de persona extra #}
+            <div class="inline-flex flex-col items-center gap-1 px-3 py-2 rounded-xl border border-amber-200 bg-amber-50/80">
+              <span class="text-sm font-extrabold text-amber-900">{{ celda[0].texto }}</span>
+              <input type="text"
+                     data-field-id="{{ celda[0].field_id }}"
+                     value="{{ celda[0].duracion }}"
+                     placeholder="(2 mins.)"
+                     class="slot-value w-24 text-center text-xs font-bold text-amber-800 bg-transparent
+                            border-b border-dashed border-amber-300 focus:outline-none focus:border-amber-600">
+            </div>
+
+            {% elif celda and celda[0].sin_parte %}
+            <span class="text-slate-300 font-bold select-none">—</span>
+
             {% else %}
             {# Personas: uno o más selectores #}
             {% set flexible = fila.seccion in ('maestros', 'vida_cristiana') %}
@@ -848,8 +875,9 @@ function addSlot(container, event) {
   while (container.querySelector(`[data-field-id="${base}|extra_${n}"]`)) n++;
   const newFieldId = `${base}|extra_${n}`;
 
-  // Rol del primer selector
-  const rol = container.querySelector('.selector')?.dataset.rol || 'Trigo';
+  // Rol del primer selector (extra en Libro → Lector_Libro; en Trigo → Ayudante)
+  const rolBase = container.querySelector('.selector')?.dataset.rol || 'Trigo';
+  const rol = rolBase === 'Libro' ? 'Lector_Libro' : (rolBase === 'Trigo' ? 'Ayudante' : rolBase);
 
   const nuevoSlot = _crearSelectorExtra(newFieldId, rol);
 

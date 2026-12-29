@@ -20,8 +20,9 @@ import db
 from paths import external_path
 
 # Forzar UTF-8 en stdout para que los emojis y caracteres especiales
-# se muestren correctamente en Windows
-sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+# se muestren correctamente en Windows (solo cuando se ejecuta como script)
+if __name__ == "__main__" and hasattr(sys.stdout, "buffer"):
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 PROGRAMA_JSON = external_path("programa_mes.json")
 
@@ -34,9 +35,15 @@ ROLES_SIN_DESCANSO: frozenset = frozenset({"Camara", "Zoom", "Acomodador"})
 # ─────────────────────────────────────────────────────────────────────────────
 
 def cargar_personal() -> dict[str, dict]:
-    """Devuelve {nombre: {genero, roles}} leyendo la base de datos."""
+    """Devuelve {nombre: {genero, roles, activo, matrimonio_id, ausencias}} leyendo la BD."""
     return {
-        p["nombre"]: {"genero": p["genero"], "roles": set(p["roles"])}
+        p["nombre"]: {
+            "genero":        p["genero"],
+            "roles":         set(p["roles"]),
+            "activo":        p["activo"],
+            "matrimonio_id": p["matrimonio_id"],
+            "ausencias":     p["ausencias"],
+        }
         for p in db.listar_personas()
     }
 
@@ -52,15 +59,15 @@ def cargar_programa() -> dict:
 def extraer_semana(asignaciones: dict) -> dict:
     """
     Retorna:
-      entre_semana  : list[(nombre, rol_tipo)]  — tesoros+maestros+vc+logística_ES
-      fin_de_semana : list[(nombre, rol_tipo)]  — logística_FDS
-      discurso_h    : list[nombre]              — para R5a
-      pareja_trigos : list[(nombre, nota)]      — para R5b
+      entre_semana  : list[(nombre, rol)]            — tesoros+maestros+vc+logística_ES
+      fin_de_semana : list[(nombre, rol)]            — logística_FDS
+      discurso_h    : list[nombre]                   — para R5a
+      parejas       : list[(trigo, ayudante, nota)]  — para R5b
     """
     entre: list[tuple] = []
     fds: list[tuple] = []
     discurso_h: list[str] = []
-    pareja_trigos: list[tuple] = []
+    parejas: list[tuple] = []
 
     # Tesoros
     for t in asignaciones.get("tesoros", []):
@@ -69,24 +76,30 @@ def extraer_semana(asignaciones: dict) -> dict:
     # Maestros
     for m in asignaciones.get("maestros", []):
         tipo = m.get("tipo", "Individual")
-        titulo = m.get("titulo", "")
+        if tipo == "Presidente":
+            continue
         if tipo == "Pareja":
             trigo = m.get("trigo")
             ayudante = m.get("ayudante")
             nota = m.get("nota", "")
-            entre.append((trigo, "Pareja-trigo"))
-            entre.append((ayudante, "Pareja-ayudante"))
-            pareja_trigos.append((trigo, nota))
+            entre.append((trigo, "Trigo"))
+            entre.append((ayudante, "Ayudante"))
+            parejas.append((trigo, ayudante, nota))
         elif tipo == "Discurso_H":
             nombre = m.get("asignado")
             entre.append((nombre, "Discurso_H"))
             discurso_h.append(nombre)
         else:
-            entre.append((m.get("asignado"), "Individual"))
+            rol_m = m.get("rol") or "Trigo"
+            entre.append((m.get("asignado"), rol_m))
 
     # Vida Cristiana
     for vc in asignaciones.get("vida_cristiana", []):
-        entre.append((vc.get("asignado"), vc.get("rol", "VC")))
+        if vc.get("tipo") == "Necesidades":
+            continue
+        entre.append((vc.get("asignado"), vc.get("rol", "Oveja")))
+        if vc.get("lector"):
+            entre.append((vc["lector"], "Lector_Libro"))
 
     # Logística entre semana
     for nombre in asignaciones.get("entre_semana", {}).get("camara", []):
@@ -96,7 +109,7 @@ def extraer_semana(asignaciones: dict) -> dict:
     for nombre in asignaciones.get("entre_semana", {}).get("acomodadores", []):
         entre.append((nombre, "Acomodador"))
     for nombre in asignaciones.get("entre_semana", {}).get("presidente", []):
-        entre.append((nombre, "Presidente"))
+        entre.append((nombre, "Presidente_ES"))
 
     # Logística fin de semana
     for nombre in asignaciones.get("fin_de_semana", {}).get("camara", []):
@@ -106,13 +119,13 @@ def extraer_semana(asignaciones: dict) -> dict:
     for nombre in asignaciones.get("fin_de_semana", {}).get("acomodadores", []):
         fds.append((nombre, "Acomodador"))
     for nombre in asignaciones.get("fin_de_semana", {}).get("presidente", []):
-        fds.append((nombre, "Presidente"))
+        fds.append((nombre, "Presidente_FDS"))
 
     return {
         "entre_semana": entre,
         "fin_de_semana": fds,
         "discurso_h": discurso_h,
-        "pareja_trigos": pareja_trigos,
+        "parejas": parejas,
     }
 
 
@@ -134,12 +147,18 @@ class Auditoria:
     def run(self) -> None:
         semanas = self.programa.get("semanas", [])
 
-        # Estado para la regla de descanso:
-        # guardamos las personas del entre_semana anterior (igual que el motor).
+        # Estado para la regla de descanso (ES y FDS independientes).
         personas_es_anterior: set[str] = set()
+        personas_fds_anterior: set[str] = set()
 
         for idx, semana in enumerate(semanas):
             rango = semana.get("rango_fechas", f"Semana {idx + 1}")
+            if semana.get("asamblea"):
+                self._ok(rango, "Asamblea", "Semana de asamblea omitida")
+                personas_es_anterior = set()
+                personas_fds_anterior = set()
+                continue
+
             asignaciones = semana.get("asignaciones", {})
             ex = extraer_semana(asignaciones)
 
@@ -152,9 +171,13 @@ class Auditoria:
             # R2 — No-Duplicidad semanal
             self._r2_duplicados(rango, es, fd)
 
-            # R3 — Regla de descanso entre semana (desde semana 2 en adelante)
-            if idx > 0:
-                self._r3_descanso(rango, es, personas_es_anterior)
+            # R3 — Regla de descanso entre semana
+            if personas_es_anterior:
+                self._r3_descanso(rango, es, personas_es_anterior, "R3-Regla Descanso")
+
+            # R3b — Regla de descanso fin de semana (Presidente_FDS)
+            if personas_fds_anterior:
+                self._r3_descanso(rango, fd, personas_fds_anterior, "R3b-Regla Descanso FDS")
 
             # R4 — Conductor Atalaya no en fin de semana
             self._r4_conductor_atalaya(rango, fd)
@@ -162,13 +185,15 @@ class Auditoria:
             # R5a — Discurso_H solo hombres
             self._r5a_discurso_h(rango, ex["discurso_h"])
 
-            # R5b — Trigo de Pareja debe ser Mujer (salvo excepcion_mensual)
-            self._r5b_pareja_genero(rango, ex["pareja_trigos"])
+            # R5b — Parejas (género, matrimonio, no misma persona)
+            self._r5b_parejas(rango, ex["parejas"])
+
+            # R6 — Roles reales y estado activo
+            self._r6_roles_y_estado(rango, es + fd)
 
             # Actualizar estado para siguiente iteración
-            # (el motor solo guarda _asignados_semana = entre_semana)
-            # (la logística es liviana: no cuenta para el descanso, igual que el motor)
             personas_es_anterior = {n for n, r in es if n and r not in ROLES_SIN_DESCANSO}
+            personas_fds_anterior = {n for n, r in fd if n and r not in ROLES_SIN_DESCANSO}
 
     # ─────────────────────────────────────────────────────────────────────────
     # R1 — Celdas vacías
@@ -226,7 +251,7 @@ class Auditoria:
     # ─────────────────────────────────────────────────────────────────────────
 
     def _r3_descanso(self, rango: str, asignaciones: list[tuple],
-                     personas_anterior: set[str]) -> None:
+                     personas_anterior: set[str], regla: str = "R3-Regla Descanso") -> None:
         """
         Nadie de la semana N puede estar en la semana N+1,
         EXCEPTO si el rol actual es Camara, Zoom o Acomodador.
@@ -241,10 +266,10 @@ class Auditoria:
 
         if errores:
             for nombre, rol in errores:
-                self._error(rango, nombre, "R3-Regla Descanso",
+                self._error(rango, nombre, regla,
                             f"Asignado la semana anterior y de nuevo como '{rol}'")
         else:
-            self._ok(rango, "R3-Regla Descanso", "Todos descansaron correctamente")
+            self._ok(rango, regla, "Todos descansaron correctamente")
 
     # ─────────────────────────────────────────────────────────────────────────
     # R4 — Conductor Atalaya no en fin de semana
@@ -296,33 +321,69 @@ class Auditoria:
                      "Todos los Discurso_H son hombres")
 
     # ─────────────────────────────────────────────────────────────────────────
-    # R5b — Trigo de Pareja → Mujer (salvo excepcion_mensual)
+    # R5b — Parejas (género, matrimonio y no misma persona)
     # ─────────────────────────────────────────────────────────────────────────
 
-    def _r5b_pareja_genero(self, rango: str, pareja_trigos: list[tuple]) -> None:
-        if not pareja_trigos:
+    def _r5b_parejas(self, rango: str, parejas: list[tuple]) -> None:
+        if not parejas:
             return
         errores: list[tuple[str, str]] = []
-        for nombre, nota in pareja_trigos:
-            if not nombre:
+        for trigo, ayudante, nota in parejas:
+            if trigo and ayudante and trigo == ayudante:
+                errores.append((trigo, "Asignado como Trigo y Ayudante en la misma pareja"))
                 continue
-            if nota == "excepcion_mensual":
+            info_t = self.personal.get(trigo) if trigo else None
+            info_a = self.personal.get(ayudante) if ayudante else None
+            if trigo and info_t is None:
+                errores.append((trigo, f"'{trigo}' no se encontró en el catálogo"))
+                continue
+            if ayudante and info_a is None:
+                errores.append((ayudante, f"'{ayudante}' no se encontró en el catálogo"))
+                continue
+            if info_t and info_a and info_t["genero"] != info_a["genero"]:
+                mt, ma = info_t.get("matrimonio_id"), info_a.get("matrimonio_id")
+                if mt is None or mt != ma:
+                    errores.append((
+                        f"{trigo} / {ayudante}",
+                        f"Pareja mixta ({info_t['genero']}+{info_a['genero']}) sin ser matrimonio",
+                    ))
+            elif nota != "excepcion_mensual":
+                if info_t and info_t["genero"] != "M":
+                    errores.append((trigo, f"Género={info_t['genero']} en Trigo de Pareja (sin excepcion_mensual)"))
+                if info_a and info_a["genero"] != "M":
+                    errores.append((ayudante, f"Género={info_a['genero']} en Ayudante de Pareja (sin excepcion_mensual)"))
+
+        if errores:
+            for persona, detalle in errores:
+                self._error(rango, persona, "R5b-Pareja Género", detalle)
+        else:
+            self._ok(rango, "R5b-Pareja Género",
+                     "Todas las parejas cumplen las reglas de género y matrimonio")
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # R6 — Roles válidos y estado activo
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def _r6_roles_y_estado(self, rango: str, asignaciones: list[tuple]) -> None:
+        errores: list[tuple[str, str]] = []
+        for nombre, rol in asignaciones:
+            if not nombre:
                 continue
             info = self.personal.get(nombre)
             if info is None:
-                self._error(rango, nombre, "R5b-Pareja Género",
-                            f"'{nombre}' no se encontró en el catálogo")
+                errores.append((nombre, f"No existe en el catálogo (rol='{rol}')"))
                 continue
-            if info["genero"] != "M":
-                errores.append((nombre, info["genero"]))
+            if not info.get("activo", True):
+                errores.append((nombre, f"Está INACTIVO pero asignado a '{rol}'"))
+            if rol and rol not in info.get("roles", set()):
+                errores.append((nombre, f"No tiene el rol '{rol}' en su catálogo"))
 
         if errores:
-            for nombre, genero in errores:
-                self._error(rango, nombre, "R5b-Pareja Género",
-                            f"Género={genero} en rol Trigo de Pareja (sin excepcion_mensual)")
+            for nombre, detalle in errores:
+                self._error(rango, nombre, "R6-Roles y Estado", detalle)
         else:
-            self._ok(rango, "R5b-Pareja Género",
-                     "Todos los Trigos de Pareja son Mujeres (o excepción válida)")
+            self._ok(rango, "R6-Roles y Estado",
+                     "Todas las asignaciones coinciden con roles activos del catálogo")
 
     # ─────────────────────────────────────────────────────────────────────────
     # Helpers de registro

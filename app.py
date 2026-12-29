@@ -178,56 +178,96 @@ def _construir_tabla_editable(programa: dict, personal: list[dict]) -> dict:
             if i < len(partes):
                 parte = partes[i]
                 tipo  = parte.get("tipo", "Individual")
-                if tipo == "Pareja":
+                if tipo == "Presidente":
+                    celdas.append([{
+                        "es_fijo":  True,
+                        "texto":    "Presidente",
+                        "field_id": f"{si}|maestros|{i}|duracion",
+                        "duracion": parte.get("duracion") or "",
+                        "rol":      "",
+                    }])
+                elif tipo == "Pareja":
                     base = [
                         _mk_slot(si, "maestros", str(i), "trigo",
                                  parte.get("trigo"),    personal_map, "Trigo"),
                         _mk_slot(si, "maestros", str(i), "ayudante",
                                  parte.get("ayudante"), personal_map, "Ayudante"),
                     ]
-                    celdas.append(base + _extra_slots(si, "maestros", str(i), parte, personal_map, "Trigo"))
+                    celdas.append(base + _extra_slots(si, "maestros", str(i), parte, personal_map, "Ayudante"))
                 else:
-                    rol_m = "Discurso_H" if tipo == "Discurso_H" else "Trigo"
+                    rol_m = parte.get("rol") or ("Discurso_H" if tipo == "Discurso_H" else "Trigo")
                     base  = [_mk_slot(si, "maestros", str(i), "asignado",
                                       parte.get("asignado"), personal_map, rol_m)]
                     celdas.append(base + _extra_slots(si, "maestros", str(i), parte, personal_map, rol_m))
             else:
-                celdas.append([_mk_slot(si, "maestros", str(i), "asignado",
-                                        None, personal_map, "Trigo")])
+                celdas.append([{"sin_parte": True, "rol": ""}])
         add("maestros", "🌾", trigo_n, f"Trigo {trigo_n}", celdas)
         trigo_n += 1
 
     # ── Vida Cristiana ────────────────────────────────────────────────────────
-    # Estructura uniforme: todas las partes usan campo 'asignado'.
-    # tipo == 'Libro'  → Estudio Bíblico (última parte)
-    # tipo == 'Oveja'  → partes previas
-    max_vc  = max((len(s["asignaciones"]["vida_cristiana"]) for s in semanas), default=0)
-    oveja_n = 1
-    for i in range(max_vc):
-        celdas   = []
-        tipo_dom = None
-        for si, s in enumerate(semanas):
-            partes = s["asignaciones"]["vida_cristiana"]
-            if i < len(partes):
-                parte = partes[i]
-                tipo  = parte.get("tipo", "Oveja")
-                if tipo_dom is None:
-                    tipo_dom = tipo
-                rol_vc = parte.get("rol", "Oveja")
-                base   = [_mk_slot(si, "vida_cristiana", str(i), "asignado",
-                                   parte.get("asignado"), personal_map, rol_vc)]
-                celdas.append(base + _extra_slots(si, "vida_cristiana", str(i), parte, personal_map, rol_vc))
-            else:
-                celdas.append([_mk_slot(si, "vida_cristiana", str(i), "asignado",
-                                        None, personal_map, "Oveja")])
+    # Alinear siempre Estudio del libro en la última fila de la sección, aunque
+    # unas semanas tengan más partes (Oveja / Necesidades) que otras.
+    prevs_por_sem = [
+        [(idx, p) for idx, p in enumerate(s["asignaciones"]["vida_cristiana"])
+         if p.get("tipo") != "Libro"]
+        for s in semanas
+    ]
+    libs_por_sem = [
+        [(idx, p) for idx, p in enumerate(s["asignaciones"]["vida_cristiana"])
+         if p.get("tipo") == "Libro"]
+        for s in semanas
+    ]
+    max_prev = max((len(p) for p in prevs_por_sem), default=0)
+    max_lib  = max((len(l) for l in libs_por_sem), default=0)
+    oveja_n  = 1
 
-        tipo_dom = tipo_dom or "Oveja"
-        if tipo_dom == "Libro":
-            emo, num, lbl = "📖", oveja_n, f"{oveja_n}. Estudio del libro"
+    for k in range(max_prev):
+        celdas = []
+        tipos_fila = []
+        for si in range(len(semanas)):
+            if k < len(prevs_por_sem[si]):
+                idx_real, parte = prevs_por_sem[si][k]
+                tipo = parte.get("tipo", "Oveja")
+                tipos_fila.append(tipo)
+                if tipo == "Necesidades":
+                    celdas.append([{
+                        "es_necesidades": True,
+                        "field_id":       f"{si}|vida_cristiana|{idx_real}|duracion",
+                        "duracion":       parte.get("duracion") or "",
+                        "rol":            "",
+                    }])
+                else:
+                    rol_vc = parte.get("rol", "Oveja")
+                    base   = [_mk_slot(si, "vida_cristiana", str(idx_real), "asignado",
+                                       parte.get("asignado"), personal_map, rol_vc)]
+                    celdas.append(base + _extra_slots(si, "vida_cristiana", str(idx_real),
+                                                      parte, personal_map, rol_vc))
+            else:
+                celdas.append([{"sin_parte": True, "rol": ""}])
+        if tipos_fila and all(t == "Necesidades" for t in tipos_fila):
+            emo, lbl = "📋", "Necesidades"
         else:
-            emo, num, lbl = "🐑", oveja_n, f"Oveja {oveja_n}"
+            emo, lbl = "🐑", f"Oveja {oveja_n}"
+        add("vida_cristiana", emo, oveja_n, lbl, celdas)
         oveja_n += 1
-        add("vida_cristiana", emo, num, lbl, celdas)
+
+    for k in range(max_lib):
+        celdas = []
+        for si in range(len(semanas)):
+            if k < len(libs_por_sem[si]):
+                idx_real, parte = libs_por_sem[si][k]
+                rol_vc = parte.get("rol", "Libro")
+                base = [_mk_slot(si, "vida_cristiana", str(idx_real), "asignado",
+                                 parte.get("asignado"), personal_map, rol_vc)]
+                if "lector" in parte:
+                    base.append(_mk_slot(si, "vida_cristiana", str(idx_real), "lector",
+                                         parte.get("lector"), personal_map, "Lector_Libro"))
+                celdas.append(base + _extra_slots(si, "vida_cristiana", str(idx_real),
+                                                  parte, personal_map, "Lector_Libro"))
+            else:
+                celdas.append([{"sin_parte": True, "rol": ""}])
+        add("vida_cristiana", "📖", oveja_n, f"{oveja_n}. Estudio del libro", celdas)
+        oveja_n += 1
 
     # ── Limpieza (leve: entre semana; profunda: fin de semana) ───────────────
     def add_limpieza(reunion: str, etiqueta: str) -> None:
@@ -290,10 +330,33 @@ def _migrar_limpieza(programa: dict) -> dict:
     return programa
 
 
+def _migrar_borrador(programa: dict) -> dict:
+    """
+    Migra borradores antiguos:
+      · limpieza en formato string → formato actual leve/profunda;
+      · partes de Necesidades que aún tenían selector de persona → tipo Necesidades.
+    """
+    _migrar_limpieza(programa)
+    for semana in programa.get("semanas", []):
+        asig = semana.get("asignaciones", {})
+        for parte in asig.get("vida_cristiana", []):
+            if not isinstance(parte, dict):
+                continue
+            titulo = parte.get("titulo", "")
+            if parte.get("tipo") != "Necesidades" and weekly_parser._NECESIDADES_PATTERN.search(titulo):
+                m = weekly_parser._DURACION_PATTERN.search(titulo)
+                parte["tipo"] = "Necesidades"
+                parte["rol"] = "Necesidades"
+                parte.setdefault("duracion", m.group(0) if m else "")
+                parte.pop("asignado", None)
+                parte.pop("lector", None)
+    return programa
+
+
 def _limpiar_nulos(programa: dict) -> dict:
     """
     Elimina de cada parte (maestros, tesoros, vida_cristiana) las claves
-    de persona (trigo, asignado, ayudante, extra_N) cuyo valor sea None o vacío.
+    de persona (trigo, asignado, lector, ayudante, extra_N) cuyo valor sea None o vacío.
     Así el renderer no genera círculos vacíos para slots eliminados.
     """
     for semana in programa.get("semanas", []):
@@ -305,7 +368,7 @@ def _limpiar_nulos(programa: dict) -> dict:
                 claves_nulas = [
                     k for k, v in parte.items()
                     if (v is None or v == "")
-                    and (k in ("trigo", "asignado", "ayudante") or k.startswith("extra_"))
+                    and (k in ("trigo", "asignado", "lector", "ayudante") or k.startswith("extra_"))
                 ]
                 for k in claves_nulas:
                     del parte[k]
@@ -412,7 +475,7 @@ def editar():
         try:
             borrador = json.loads(BORRADOR_JSON.read_text(encoding="utf-8"))
             if mes_pedido is None or borrador.get("mes") == mes_pedido:
-                programa = _migrar_limpieza(borrador)
+                programa = _migrar_borrador(borrador)
                 desde_borrador = True
                 print("\n[Web /editar] Borrador cargado desde borrador_programa.json")
         except Exception as exc:
@@ -474,7 +537,9 @@ def guardar():
         # Registrar las asignaciones finales en el historial (reemplaza las de
         # esas mismas semanas si el mes se vuelve a generar)
         db.respaldar()
-        n = db.guardar_historial(engine.filas_historial(programa_final))
+        semanas_prog = [_lunes_semana(s) for s in programa_final.get("semanas", []) if _lunes_semana(s)]
+        n = db.guardar_historial(engine.filas_historial(programa_final),
+                                 semanas_a_limpiar=semanas_prog)
         programa_final["historial_guardado"] = True
         print(f"[OK] {n} asignación(es) guardadas en el historial ({db.DB_FILE.name})")
         # Auto-guardar borrador para que la última versión generada quede disponible

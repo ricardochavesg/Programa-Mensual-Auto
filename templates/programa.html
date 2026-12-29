@@ -208,6 +208,56 @@ th, td {
   background: #f1f5f9;
 }
 
+/* ─── Celda de Necesidades de la congregación ────────────── */
+.necesidades-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #fff1f2;
+  border: 2px solid #fecdd3;
+  min-height: 76px;
+  line-height: 1.25;
+}
+.necesidades-titulo {
+  font-size: 20px;
+  font-weight: 800;
+  color: #991b1b;
+}
+.necesidades-duracion {
+  margin-top: 3px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #7f1d1d;
+}
+
+/* ─── Celda fija (ej. Presidente en Maestros) ────────────── */
+.presidente-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #fffbeb;
+  border: 2px solid #fde68a;
+  min-height: 76px;
+  line-height: 1.25;
+}
+.presidente-titulo {
+  font-size: 20px;
+  font-weight: 800;
+  color: #92400e;
+}
+.presidente-duracion {
+  margin-top: 3px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #78350f;
+}
+
 /* ─── Celda de limpieza ──────────────────────────────────── */
 .limpieza-pill {
   display: inline-block;
@@ -343,6 +393,19 @@ th, td {
               <td class="assign-td" {{ fondo_visita }}>
                 <div class="assign-inner">
                   {% for p in celda %}
+                    {% if p.es_necesidades %}
+                    <div class="necesidades-box">
+                      <span class="necesidades-titulo">{{ p.texto }}</span>
+                      {% if p.duracion %}<span class="necesidades-duracion">{{ p.duracion|e }}</span>{% endif %}
+                    </div>
+                    {% elif p.es_fijo %}
+                    <div class="presidente-box">
+                      <span class="presidente-titulo">{{ p.texto }}</span>
+                      {% if p.duracion %}<span class="presidente-duracion">{{ p.duracion|e }}</span>{% endif %}
+                    </div>
+                    {% elif p.sin_parte %}
+                    <span style="color:#cbd5e1;font-size:22px;font-weight:700">—</span>
+                    {% else %}
                     <div class="avatar {% if p.vacio %}avatar-empty{% endif %}">
                       <div class="avatar-circle"
                            {% if not p.foto and not p.vacio %}style="background:{{ p.color }}"{% endif %}>
@@ -358,6 +421,7 @@ th, td {
                       </div>
                       {# Nombre eliminado — solo imagen circular #}
                     </div>
+                    {% endif %}
                   {% endfor %}
                 </div>
               </td>

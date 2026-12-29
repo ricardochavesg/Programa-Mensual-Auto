@@ -35,7 +35,7 @@ def nombres_reunion(asig: dict, reunion: str) -> list[str]:
     nombres = [n for lst in asig["entre_semana"].values() for n in lst]
     for sec in ("tesoros", "maestros", "vida_cristiana"):
         for parte in asig[sec]:
-            nombres += [parte.get(k) for k in ("asignado", "trigo", "ayudante") if k in parte]
+            nombres += [parte.get(k) for k in ("asignado", "lector", "trigo", "ayudante") if k in parte]
     return nombres
 
 
@@ -335,6 +335,8 @@ def test_selectores_del_editor_filtran_por_rol_real(cliente):
             continue
         for celda in fila["celdas"]:
             for slot in celda:
+                if slot.get("es_necesidades") or slot.get("es_fijo") or slot.get("sin_parte"):
+                    continue
                 assert slot["rol"] in roles_oficiales, (fila["seccion"], fila["etiqueta"], slot["rol"])
 
 
@@ -591,6 +593,226 @@ def test_editor_visita_y_dia_de_reunion(cliente):
 def test_imagen_sin_cache(cliente):
     renderer.OUTPUT_PNG.write_bytes(b"png")
     assert cliente.get("/imagen").headers["Cache-Control"] == "no-store"
+
+
+def test_necesidades_omite_persona_y_muestra_duracion(cliente, entorno, monkeypatch):
+    """Necesidades de la congregación no asigna persona y muestra 'Necesidades' + duración."""
+    html_necesidades = PAGINA_WOL.replace(
+        "<h3>7. Necesidades de la congregación</h3>",
+        "<h3>7. Necesidades de la congregación</h3><div><p>(8 mins.)</p></div>",
+    )
+    monkeypatch.setattr(guia, "_descargar", lambda url: html_necesidades)
+    prog = assignator.generar_programa("2026-11")
+    parte = prog["semanas"][0]["asignaciones"]["vida_cristiana"][0]
+    assert parte["tipo"] == "Necesidades"
+    assert parte["duracion"] == "(8 mins.)"
+    assert "asignado" not in parte
+    assert not any(f["rol"] == "Necesidades" for f in assignator.filas_historial(prog))
+
+    # Plantilla de impresión
+    ctx = renderer._normalizar(prog, {}, mostrar_limpieza=True)
+    impresion = Environment(loader=FileSystemLoader(str(RAIZ / "templates"))) \
+        .get_template("programa.html").render(**ctx)
+    assert "necesidades-box" in impresion and "Necesidades" in impresion and "(8 mins.)" in impresion
+
+    # Editor web y edición manual de la duración
+    app_mod.BORRADOR_JSON.unlink(missing_ok=True)
+    html_ed = cliente.get("/editar?mes=2026-11").get_data(as_text=True)
+    assert "0|vida_cristiana|0|duracion" in html_ed and "(8 mins.)" in html_ed
+    r = cliente.post("/api/programa/guardar_borrador",
+                     json={"cambios": {"0|vida_cristiana|0|duracion": "(15 mins.)"}})
+    assert r.get_json()["ok"]
+    assert app_mod._estado["programa"]["semanas"][0]["asignaciones"]["vida_cristiana"][0]["duracion"] == "(15 mins.)"
+
+
+def test_clasificacion_maestros_y_estudio_biblico(entorno):
+    """Clasifica Maestros por descripción y activa Lector_Libro solo en estudios no-LFB."""
+    import parser as weekly_parser
+
+    html = """<html><body><article>
+      <h2>TESOROS DE LA BIBLIA</h2>
+        <h3>1. T1</h3><div><p>(10 mins.)</p></div>
+        <h3>2. T2</h3><div><p>(10 mins.)</p></div>
+        <h3>3. T3</h3><div><p>(4 mins.)</p></div>
+      <h2>SEAMOS MEJORES MAESTROS</h2>
+        <h3>4. Explique sus creencias</h3><div><p>(5 mins.) Discurso. ijwbq 90.</p></div>
+        <h3>5. Explique sus creencias</h3><div><p>(4 mins.) Escenificación. ijwbq 140.</p></div>
+        <h3>6. ¿Qué dirías?</h3><div><p>(5 mins.) Análisis con el auditorio.</p></div>
+        <h3>7. Hagamos discípulos</h3><div><p>(2 mins.) Discurso a cargo del presidente de la reunión.</p></div>
+        <h3>8. Empiece conversaciones</h3><div><p>(3 mins.) PREDICACIÓN INFORMAL. Invite a un familiar al discurso especial.</p></div>
+      <h2>NUESTRA VIDA CRISTIANA</h2>
+        <h3>9. Parte VC</h3><div><p>(15 mins.)</p></div>
+        <h3>10. Estudio bíblico de la congregación</h3><div><p>(30 mins.) wcg cap. 17.</p></div>
+    </article></body></html>"""
+    sem = weekly_parser.parsear_html(html, "2 a 8 de noviembre de 2026.html")
+    mae = sem["partes"]["maestros"]
+    assert [p["tipo"] for p in mae] == ["Discurso_H", "Pareja", "Analisis", "Presidente", "Pareja"]
+    assert mae[2]["rol"] == "Oveja" and mae[3]["duracion"] == "(2 mins.)"
+    vc = sem["partes"]["vida_cristiana"]
+    assert vc[-1]["tipo"] == "Libro" and vc[-1]["con_lector"] is True
+
+    # Estudio con LFB → 1 persona (sin lector)
+    vc_lfb = weekly_parser.parsear_vida_cristiana(
+        ["7. Estudio bíblico de la congregación"], ["(30 mins.) lfb lecciones 74, 75."]
+    )
+    assert vc_lfb[0]["con_lector"] is False
+
+    # Motor: Presidente no asigna persona, Analisis usa Oveja, wcg asigna Libro + Lector_Libro
+    sembrar_personal()
+    motor = assignator.Assignator(assignator._cargar_personal(), [sem], [])
+    prog = motor.asignar_mes()
+    prog["mes"] = "2026-11"
+    asig = prog["semanas"][0]["asignaciones"]
+    assert "asignado" not in asig["maestros"][3] and asig["maestros"][3]["tipo"] == "Presidente"
+    lib = asig["vida_cristiana"][-1]
+    assert lib["asignado"] and lib["lector"] and lib["asignado"] != lib["lector"]
+    filas = assignator.filas_historial(prog)
+    assert any(f["rol"] == "Lector_Libro" and f["nombre"] == lib["lector"] for f in filas)
+    assert not any(f["rol"] == "Presidente" and f["seccion"] == "maestros" for f in filas)
+
+
+def test_necesidades_alineacion_variantes_y_migracion(cliente, entorno):
+    """Alinea Libro al final en semanas mixtas, detecta variantes y migra borradores."""
+    import parser as weekly_parser
+
+    # Última/única parte siendo Necesidades no se clasifica como Libro
+    vc_unica = weekly_parser.parsear_vida_cristiana(
+        ["7. Necesidades locales"], ["(15 minutos)"]
+    )
+    assert vc_unica == [{
+        "rol": "Necesidades", "titulo": "7. Necesidades locales",
+        "tipo": "Necesidades", "duracion": "(15 minutos)", "seccion": "Vida Cristiana",
+    }]
+
+    # Semanas mixtas: [Oveja, Libro] vs [Oveja, Necesidades, Libro]
+    s1 = weekly_parser.construir_semana("s1", "2 a 8 de noviembre de 2026", date(2026, 11, 2), {
+        "tesoros": ["1. A", "2. B", "3. C"],
+        "maestros": ["4. Empiece conversaciones"],
+        "vida_cristiana": ["7. Parte", "8. Estudio bíblico de la congregación"],
+    })
+    s2 = weekly_parser.construir_semana("s2", "9 a 15 de noviembre de 2026", date(2026, 11, 9), {
+        "tesoros": ["1. A", "2. B", "3. C"],
+        "maestros": ["4. Empiece conversaciones"],
+        "vida_cristiana": ["7. Parte", "8. Necesidades de la congregación (7 mins.)",
+                           "9. Estudio bíblico de la congregación"],
+    })
+    prog = assignator.Assignator(assignator._cargar_personal(), [s1, s2], []).asignar_mes()
+    personal = app_mod._cargar_personal_con_fotos()
+    tabla = app_mod._construir_tabla_editable(prog, personal)
+    vc_rows = [f for f in tabla["filas"] if f["seccion"] == "vida_cristiana"]
+    assert len(vc_rows) == 3
+    assert vc_rows[1]["celdas"][0][0].get("sin_parte") is True
+    assert vc_rows[1]["celdas"][1][0].get("es_necesidades") is True
+    assert "Estudio del libro" in vc_rows[2]["etiqueta"]
+    assert vc_rows[2]["celdas"][0][0]["rol"] == "Libro"
+    assert vc_rows[2]["celdas"][1][0]["rol"] == "Libro"
+
+    # Renderer también alinea Libro en la última fila
+    ctx = renderer._normalizar(prog, {}, mostrar_limpieza=True)
+    vc_r = [f for f in ctx["filas"] if f["seccion"] == "vida_cristiana"]
+    assert len(vc_r) == 3
+    assert vc_r[1]["celdas"][0][0].get("sin_parte") is True
+    assert vc_r[1]["celdas"][1][0].get("es_necesidades") is True
+
+    # Migración automática de borrador antiguo
+    viejo = {
+        "mes": "2026-11",
+        "semanas": [{
+            "fecha_inicio": "2026-11-02", "fecha_reunion": "2026-11-04",
+            "rango_fechas": "2 a 8 de noviembre de 2026",
+            "asignaciones": {
+                "tesoros": [], "maestros": [],
+                "vida_cristiana": [{
+                    "rol": "Oveja", "tipo": "Oveja",
+                    "titulo": "7. Necesidades de la congregación (12 mins.)",
+                    "asignado": "Alguien",
+                }],
+                "entre_semana": {}, "fin_de_semana": {}, "limpieza": "Norte",
+            },
+        }],
+    }
+    migrado = app_mod._migrar_borrador(viejo)
+    p0 = migrado["semanas"][0]["asignaciones"]["vida_cristiana"][0]
+    assert p0["tipo"] == "Necesidades" and p0["duracion"] == "(12 mins.)" and "asignado" not in p0
+
+
+def test_parejas_simetricas_ausencias_flexibles_y_nivel4(entorno):
+    """Parejas simétricas, sin parejas mixtas no casadas, ausencias flexibles y nivel 4."""
+    # Ausencias flexibles (sin cero, guión, año, rango, lunes de semana)
+    p_a = assignator.Persona("A", "M", {"Trigo", "Ayudante"}, None, "", {"4/11"}, True)
+    p_b = assignator.Persona("B", "M", {"Trigo", "Ayudante"}, None, "", {"04-11"}, True)
+    p_c = assignator.Persona("C", "M", {"Trigo", "Ayudante"}, None, "", {"04/11/2026"}, True)
+    p_d = assignator.Persona("D", "M", {"Trigo", "Ayudante"}, None, "", {"02/11-08/11"}, True)
+    p_e = assignator.Persona("E", "M", {"Trigo", "Ayudante"}, None, "", {"02/11"}, True)
+    p_f = assignator.Persona("F", "M", {"Trigo", "Ayudante"}, None, "", {"31/02"}, True)  # inválida no explota
+    sem = {
+        "rango_fechas": "2 a 8 de noviembre de 2026",
+        "fecha_inicio": date(2026, 11, 2),
+        "fecha_reunion": date(2026, 11, 4),
+        "fecha_exacta": "Miércoles-04-11-26",
+        "partes": {"tesoros": [], "maestros": [], "vida_cristiana": []},
+    }
+    motor = assignator.Assignator([p_a, p_b, p_c, p_d, p_e, p_f], [sem], [])
+    for p in (p_a, p_b, p_c, p_d, p_e):
+        assert motor._ausente_en_semana(p, db.ES, sem) is True, p.nombre
+    assert motor._ausente_en_semana(p_f, db.ES, sem) is False
+
+    # Parejas simétricas: tras (A, B) en semana 1, semana 2 no puede ser (B, A)
+    m_pool = [
+        assignator.Persona("M1", "M", {"Trigo", "Ayudante"}, None, "", set(), True),
+        assignator.Persona("M2", "M", {"Trigo", "Ayudante"}, None, "", set(), True),
+        assignator.Persona("M3", "M", {"Trigo", "Ayudante"}, None, "", set(), True),
+    ]
+    motor2 = assignator.Assignator(m_pool, [sem], [])
+    motor2._registrar_pareja(m_pool[0], m_pool[1])
+    assert "M2" in motor2._historial_parejas["M1"]
+    assert "M1" in motor2._historial_parejas["M2"]
+
+    # Nivel 4 con 2 personas: nunca duplica la misma persona en los 2 slots de la misma parte
+    dos = [
+        assignator.Persona("H1", "H", {"Camara"}, None, "", set(), True),
+        assignator.Persona("H2", "H", {"Camara"}, None, "", set(), True),
+    ]
+    sem_cam = {
+        **sem,
+        "partes": {"tesoros": [], "maestros": [], "vida_cristiana": []},
+    }
+    prog_cam = assignator.Assignator(dos, [sem_cam], []).asignar_mes()
+    cams = prog_cam["semanas"][0]["asignaciones"]["entre_semana"]["camara"]
+    assert set(cams) == {"H1", "H2"}
+
+
+def test_asamblea_limpia_historial_y_audit_mejorado(entorno):
+    """Guardar con semanas_a_limpiar borra historial al marcar asamblea; audit lo respeta."""
+    import audit
+
+    sembrar_personal()
+    prog = generar_y_guardar("2026-11")
+    lunes0 = prog["semanas"][0]["fecha_inicio"]
+    assert len(db.historial(semana=lunes0)) > 0
+
+    # Marcar semana 0 como asamblea y guardar con semanas_a_limpiar
+    prog["semanas"][0]["asamblea"] = True
+    for sec in ("entre_semana", "fin_de_semana"):
+        for k in prog["semanas"][0]["asignaciones"][sec]:
+            prog["semanas"][0]["asignaciones"][sec][k] = [None] * len(prog["semanas"][0]["asignaciones"][sec][k])
+    semanas_prog = [s["fecha_inicio"] for s in prog["semanas"]]
+    db.guardar_historial(assignator.filas_historial(prog), semanas_a_limpiar=semanas_prog)
+    assert db.historial(semana=lunes0) == []
+
+    # Auditoría omite la semana de asamblea y detecta pareja mixta no casada
+    personal_aud = audit.cargar_personal()
+    aud = audit.Auditoria(prog, personal_aud)
+    aud.run()
+    assert not aud.errores, aud.errores
+
+    prog_mala = json.loads(json.dumps(prog))
+    prog_mala["semanas"][1]["asignaciones"]["maestros"] = [{
+        "titulo": "4. Empiece", "tipo": "Pareja", "trigo": "Hermano 05", "ayudante": "Hermana 05",
+    }]
+    aud2 = audit.Auditoria(prog_mala, personal_aud)
+    aud2.run()
+    assert any("Pareja mixta" in e["detalle"] for e in aud2.errores)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
