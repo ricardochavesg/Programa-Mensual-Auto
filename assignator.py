@@ -175,6 +175,14 @@ class Persona:
     ultima:        dict    = field(default_factory=dict)      # {reunion: date}
 
 
+def _titular_atalaya(personal: list[Persona]) -> str:
+    """Devuelve el nombre de la primera persona activa con rol Conductor_Atalaya."""
+    return next(
+        (p.nombre for p in personal if p.activo and "Conductor_Atalaya" in p.roles),
+        "",
+    )
+
+
 def _cargar_personal() -> list[Persona]:
     personas = db.listar_personas()
     if not personas:
@@ -430,9 +438,11 @@ class Assignator:
             "fin_de_semana": {k: [None] * n for k, _, _, n in LOGISTICA},
             "limpieza":      limpieza.calcular(db.lunes_de(inicio) if inicio else None),
         }
-        suplente_atalaya = str(semana.get("atalaya_suplente") or "").strip()
-        if suplente_atalaya and not semana.get("asamblea"):
-            resultado["fin_de_semana"]["atalaya"] = [suplente_atalaya]
+        conductor_atalaya = str(
+            semana.get("atalaya_conductor") or semana.get("atalaya_suplente") or ""
+        ).strip()
+        if conductor_atalaya and not semana.get("asamblea"):
+            resultado["fin_de_semana"]["atalaya"] = [conductor_atalaya]
         for parte in partes.get("maestros", []):
             tipo = parte.get("tipo", "Individual")
             titulo = parte.get("titulo", "")
@@ -1177,6 +1187,13 @@ def generar_programa(mes: Optional[str] = None) -> dict:
             # Visita del superintendente: la reunión de entre semana pasa al martes
             s["fecha_reunion"] = weekly_parser.calcular_dia_reunion(lunes, visita=True)
             s["fecha_exacta"]  = weekly_parser.formatear_fecha_exacta(s["fecha_reunion"])
+    if any(s["atalaya_suplente"] for s in semanas):
+        titular = _titular_atalaya(personal)
+        for s in semanas:
+            if s["asamblea"]:
+                s["atalaya_conductor"] = ""
+            else:
+                s["atalaya_conductor"] = s["atalaya_suplente"] or titular
     previo = db.historial(antes_de=min(lunes_mes), excluir_semanas=lunes_mes) if lunes_mes else []
 
     print(f"[3/3] Asignando personal a {len(semanas)} semana(s)...")

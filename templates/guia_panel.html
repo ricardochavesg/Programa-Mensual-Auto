@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Guía — {{ rango }}</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 16px 28px;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: #1e293b;
+      background: #ffffff;
+    }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 11px;
+      color: #64748b;
+    }
+    .meta strong { font-size: 13px; color: #0f172a; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #475569;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    h1 {
+      font-size: 17px;
+      font-weight: 800;
+      margin: 6px 0 8px;
+      color: #0f172a;
+    }
+    h2 {
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin: 16px 0 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      color: #ffffff;
+      background: #334155;
+    }
+    h2.sec-tesoros  { background: #0f766e; }
+    h2.sec-maestros { background: #b45309; }
+    h2.sec-vida     { background: #991b1b; }
+    h3 {
+      font-size: 13.5px;
+      font-weight: 700;
+      margin: 12px 0 4px;
+      color: #0f172a;
+    }
+    p { margin: 4px 0 8px; }
+    ul, ol { margin: 4px 0 8px; padding-left: 20px; }
+    li { margin-bottom: 4px; }
+    a {
+      color: #0369a1;
+      text-decoration: none;
+      border-bottom: 1px dotted rgba(3, 105, 161, 0.4);
+    }
+    a:hover { text-decoration: underline; }
+    img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 8px;
+      margin: 8px 0;
+      display: block;
+    }
+    figure { margin: 8px 0; }
+    figcaption { font-size: 11.5px; color: #64748b; }
+    .error-box {
+      padding: 14px;
+      border-radius: 12px;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #991b1b;
+      font-size: 13px;
+    }
+    .error-links {
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .error-links a {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      font-weight: 600;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="meta">
+    <strong>{{ rango }}</strong>
+    {% if fuente %}<span class="badge">{{ fuente }}</span>{% endif %}
+  </div>
+
+  {% if error %}
+    <div class="error-box">
+      <strong>No se pudo mostrar la guía de esta semana.</strong>
+      <p>{{ error }}</p>
+      <div class="error-links">
+        <a href="{{ url_wol }}" target="_blank" rel="noopener noreferrer">Abrir en wol.jw.org ↗</a>
+        <a href="{{ url_jw }}" target="_blank" rel="noopener noreferrer">Abrir en jw.org ↗</a>
+      </div>
+    </div>
+  {% else %}
+    <div class="guia-contenido">{{ contenido|safe }}</div>
+  {% endif %}
+</body>
+</html>

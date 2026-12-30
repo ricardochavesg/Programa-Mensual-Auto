@@ -291,6 +291,147 @@ def obtener_semana(lunes: date, usar_cache: bool = True) -> dict:
     return weekly_parser.construir_semana(nombre, rango_texto(lunes), lunes, secciones)
 
 
+def _limpiar_html_panel(raw_html: str, origen: str) -> str:
+    """
+    Extrae y limpia el artículo de la guía de actividades para mostrarlo en el
+    Side View local (sin scripts, controles ni bloqueos de iframe).
+    """
+    soup = BeautifulSoup(raw_html, "lxml")
+    cont = None
+    for cand in soup.select('article[class*="pub-mwb"], div[class*="pub-mwb"]'):
+        if _secciones_completas(weekly_parser._extraer_secciones_articulo(cand)):
+            cont = cand
+            break
+    if cont is None:
+        cont = soup.find("article") or soup.body or soup
+
+    # Eliminar elementos no útiles o interactivos (nunca eliminar el propio contenedor)
+    for sel in (
+        "script", "style", "noscript", "nav", "header", "footer",
+        "iframe", "audio", "video", ".pswp", "[aria-hidden='true']",
+        ".siteFooter", ".docControls", ".audioPlayer",
+        ".mediaPlayer", ".shareButton", ".printButton", ".du-display--none",
+    ):
+        for el in cont.select(sel):
+            if el is not cont:
+                el.decompose()
+
+    # Reescribir enlaces relativos a URLs absolutas que abren en nueva pestaña
+    for a in cont.find_all("a", href=True):
+        href = a["href"].strip()
+        if href.startswith("#") or href.lower().startswith("javascript:"):
+            a.unwrap()
+            continue
+        if href.startswith("/"):
+            base = WOL_BASE if ("/wol/" in href or origen == "wol") else "https://www.jw.org"
+            href = urljoin(base, href)
+        a["href"] = href
+        a["target"] = "_blank"
+        a["rel"] = "noopener noreferrer"
+
+    # Limpiar imágenes (eliminar rutas locales de "_files/" que no se sirven)
+    for img in cont.find_all("img"):
+        src = (img.get("src") or "").strip()
+        if not src or "_files/" in src or src.startswith("file:"):
+            img.decompose()
+            continue
+        if src.startswith("/"):
+            base = WOL_BASE if ("/wol/" in src or origen == "wol") else "https://www.jw.org"
+            img["src"] = urljoin(base, src)
+        img["onerror"] = "this.style.display='none'"
+        img.attrs.pop("srcset", None)
+
+    # Etiquetar encabezados de sección para colorearlos igual que el editor
+    for h2 in cont.find_all("h2"):
+        tl = h2.get_text(" ", strip=True).lower()
+        clases = list(h2.get("class") or [])
+        if "tesoros" in tl:
+            clases.append("sec-tesoros")
+        elif "seamos mejores" in tl or "maestros" in tl:
+            clases.append("sec-maestros")
+        elif "vida cristiana" in tl or "nuestra vida" in tl:
+            clases.append("sec-vida")
+        if clases:
+            h2["class"] = clases
+
+    return str(cont)
+
+
+def obtener_html_semana(lunes: date) -> dict:
+    """
+    Devuelve la guía HTML sanitizada para el Side View local:
+      {"html": str, "rango": str, "fuente": str, "url_wol": str, "url_jw": str}
+    Busca en input_html/ → cache_guias/ → descarga (wol.jw.org / jw.org).
+    """
+    lunes = _lunes_de(lunes)
+    url_wol = url_semana(lunes)
+    url_jw = urls_cuadernillo_jw(lunes)[0]
+    rango = rango_texto(lunes)
+
+    # 1. Archivo manual en input_html/
+    if weekly_parser.INPUT_DIR.exists():
+        for ruta in sorted(
+            list(weekly_parser.INPUT_DIR.glob("*.html"))
+            + list(weekly_parser.INPUT_DIR.glob("*.htm")),
+            key=lambda p: p.name,
+        ):
+            try:
+                raw = ruta.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                raw = ruta.read_text(encoding="latin-1")
+            sem = weekly_parser.parsear_html(raw, ruta.name, ruta=ruta)
+            if sem.get("fecha_inicio") and _lunes_de(sem["fecha_inicio"]) == lunes:
+                origen = "wol" if "wol.jw.org" in raw[:5000] else "jw"
+                return {
+                    "html": _limpiar_html_panel(raw, origen),
+                    "rango": sem.get("rango_fechas") or rango,
+                    "fuente": f"input_html/{ruta.name}",
+                    "url_wol": url_wol,
+                    "url_jw": url_jw,
+                }
+
+    # 2. Caché local
+    cache = _ruta_cache(lunes)
+    if cache.exists():
+        raw = cache.read_text(encoding="utf-8", errors="replace")
+        origen = "wol" if "/wol/" in raw else "jw"
+        return {
+            "html": _limpiar_html_panel(raw, origen),
+            "rango": rango,
+            "fuente": f"cache_guias/{cache.name}",
+            "url_wol": url_wol,
+            "url_jw": url_jw,
+        }
+
+    # 3. Descarga directa (wol → jw.org)
+    errores: list[RuntimeError] = []
+    for fuente_fn, nombre_origen in ((_desde_wol, "wol"), (_desde_jw, "jw")):
+        try:
+            _, html_util, url_usada = fuente_fn(lunes)
+            try:
+                CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                doc = (
+                    f"<html><body><article>{html_util}</article></body></html>"
+                    if not html_util.lstrip().lower().startswith(("<html", "<!doctype"))
+                    else html_util
+                )
+                cache.write_text(doc, encoding="utf-8")
+            except OSError:
+                pass
+            return {
+                "html": _limpiar_html_panel(html_util, nombre_origen),
+                "rango": rango,
+                "fuente": url_usada,
+                "url_wol": url_wol,
+                "url_jw": url_jw,
+            }
+        except (SinConexion, GuiaNoDisponible) as exc:
+            errores.append(exc)
+    if any(isinstance(e, GuiaNoDisponible) for e in errores):
+        raise GuiaNoDisponible(" / ".join(str(e) for e in errores))
+    raise SinConexion(" / ".join(str(e) for e in errores))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Disponibilidad (para el selector de mes)
 # ─────────────────────────────────────────────────────────────────────────────

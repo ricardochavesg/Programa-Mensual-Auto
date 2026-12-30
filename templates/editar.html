@@ -71,10 +71,11 @@
             class="px-5 py-2.5 rounded-xl border border-red-200 bg-white text-red-600 font-semibold text-sm hover:bg-red-50 transition shadow-sm">
       🗑️ Empezar de nuevo
     </button>
-    <button onclick="guardarBorrador()" id="btn-borrador"
-            class="px-5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 font-semibold text-sm hover:bg-slate-50 transition shadow-sm flex items-center gap-2">
-      <span id="btn-borrador-icon">💾</span>
-      <span id="btn-borrador-label">Guardar Borrador</span>
+    <button type="button" onclick="guardarBorrador()" id="btn-borrador"
+            title="Todos los cambios se guardan automáticamente. Haz clic para guardar ahora."
+            class="px-4 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold text-sm hover:bg-emerald-100 transition shadow-sm flex items-center gap-2">
+      <span id="btn-borrador-icon">☁️</span>
+      <span id="btn-borrador-label">Guardado automático</span>
     </button>
     <button onclick="generarImagen()"
             id="btn-generar"
@@ -116,6 +117,11 @@
     </select>
   </label>
   <div class="flex flex-wrap items-center gap-3 ml-auto">
+    <button type="button" id="btn-side-guia" onclick="toggleSideGuia()"
+            class="px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 text-sky-800 text-sm font-semibold hover:bg-sky-100 transition"
+            title="Ver la guía de actividades semanal al lado de la tabla">
+      📖 Ver guía
+    </button>
     <button type="button" id="btn-candado" onclick="toggleCandadoGlobal()"
             class="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-700 text-sm font-semibold hover:bg-slate-100 transition"
             title="Bloqueado: solo muestra personas con el rol de cada parte. Haz clic para permitir excepciones.">
@@ -148,8 +154,10 @@
   <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
     <h2 class="font-black text-lg text-slate-800 mb-1">📖 Atalaya suplente</h2>
     <p class="text-sm text-slate-500 mb-4">
-      Solo aparece en el programa cuando hay un suplente asignado. Esa semana el titular
-      y el suplente quedan ambos fuera de la logística de fin de semana.
+      Al asignar un suplente, la fila aparece en el programa y las demás semanas
+      se llenan por defecto con <strong>{{ titular_atalaya or 'el titular' }}</strong>
+      (editables si hace falta). Esa semana el titular y el suplente quedan fuera
+      de la logística de fin de semana.
     </p>
     <label class="block text-sm font-semibold text-slate-700 mb-1">Semana (fin de semana)</label>
     <select id="atalaya-semana" onchange="cargarSuplenteActual()"
@@ -168,11 +176,21 @@
              class="w-4 h-4 accent-amber-600">
       🔓 Mostrar todos (excepción)
     </label>
-    <div class="flex justify-end gap-2">
-      <button type="button" onclick="cerrarModal('modal-atalaya')"
-              class="px-4 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50">Cancelar</button>
-      <button type="button" onclick="guardarAtalayaSuplente()" id="btn-guardar-atalaya"
-              class="px-4 py-2 rounded-lg bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700">Guardar y aplicar</button>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      {% if hay_atalaya %}
+      <button type="button" onclick="ocultarFilaAtalaya()"
+              class="px-3 py-2 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold hover:bg-red-100">
+        Ocultar fila de Atalaya
+      </button>
+      {% else %}
+      <span></span>
+      {% endif %}
+      <div class="flex gap-2">
+        <button type="button" onclick="cerrarModal('modal-atalaya')"
+                class="px-4 py-2 rounded-lg border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50">Cancelar</button>
+        <button type="button" onclick="guardarAtalayaSuplente()" id="btn-guardar-atalaya"
+                class="px-4 py-2 rounded-lg bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700">Guardar y aplicar</button>
+      </div>
     </div>
   </div>
 </div>
@@ -273,8 +291,11 @@
        class="rounded-xl border border-slate-200 max-w-full shadow-md">
 </div>
 
+<!-- Editor + Side View semanal de la guía -->
+<div id="editor-split" class="flex flex-col lg:flex-row items-start gap-4">
+
 <!-- Tabla editable -->
-<div id="tabla-wrap" class="relative bg-white rounded-2xl shadow overflow-x-auto">
+<div id="tabla-wrap" class="relative w-full lg:flex-1 min-w-0 bg-white rounded-2xl shadow overflow-x-auto">
   <table class="w-full border-collapse" style="min-width: 700px">
     <thead>
       <tr>
@@ -301,6 +322,13 @@
                     title="Visita del superintendente: la reunión de entre semana pasa al martes">
               {{ '✓ Visita' if h.visita else 'Visita' }}
             </button>
+            {% if h.lunes %}
+            <button type="button" onclick="abrirGuiaSemana('{{ h.lunes }}')"
+                    class="px-1.5 py-0.5 rounded-full text-[11px] font-bold border border-white/40 hover:bg-white/20 transition"
+                    title="Ver guía de esta semana en el panel lateral">
+              📖
+            </button>
+            {% endif %}
           </div>
         </th>
         {% endfor %}
@@ -521,6 +549,37 @@
     </tbody>
   </table>
 </div>
+
+<!-- Side View semanal de la guía (servida localmente desde cache_guias/ o input_html/) -->
+<aside id="panel-guia"
+       class="hidden w-full lg:w-[440px] xl:w-[500px] flex-shrink-0 lg:sticky lg:top-16
+              bg-white rounded-2xl shadow border border-slate-200 overflow-hidden flex flex-col"
+       style="height: calc(100vh - 5rem); min-height: 460px;">
+  <div class="px-3 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+    <span class="font-bold text-sm truncate">📖 Guía semanal</span>
+    <div class="flex items-center gap-1 flex-shrink-0">
+      <button type="button" onclick="toggleAnchoGuia()" id="btn-ancho-guia"
+              class="w-7 h-7 rounded-lg hover:bg-white/15 text-xs font-bold flex items-center justify-center"
+              title="Ampliar o reducir panel">⤢</button>
+      <button type="button" onclick="cerrarSideGuia()"
+              class="w-7 h-7 rounded-lg hover:bg-white/15 text-base font-black leading-none flex items-center justify-center"
+              title="Cerrar guía">×</button>
+    </div>
+  </div>
+  <div id="guia-tabs" class="flex gap-1 p-2 bg-slate-100 border-b border-slate-200 overflow-x-auto"></div>
+  <div class="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
+    <span id="guia-rango-label" class="font-semibold text-slate-600 truncate"></span>
+    <div class="flex items-center gap-2 flex-shrink-0">
+      <a id="guia-link-wol" href="#" target="_blank" rel="noopener noreferrer"
+         class="text-sky-700 hover:underline font-semibold">WOL ↗</a>
+      <a id="guia-link-jw" href="#" target="_blank" rel="noopener noreferrer"
+         class="text-sky-700 hover:underline font-semibold">JW.org ↗</a>
+    </div>
+  </div>
+  <iframe id="iframe-guia" src="about:blank" class="w-full flex-1 border-0 bg-white"></iframe>
+</aside>
+
+</div><!-- #editor-split -->
 
 <!-- Personal JSON para JS (no visible) -->
 <script id="personal-data" type="application/json">{{ personal_json|safe }}</script>
@@ -757,9 +816,10 @@ function seleccionarPersona(item) {
 
   cerrarTodos();
 
-  // Verificar duplicados en la misma semana
+  // Verificar duplicados en la misma semana y autoguardar
   const semanaIdx = input.dataset.fieldId.split('|')[0];
   verificarDuplicados(semanaIdx);
+  programarAutoguardado(true);
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -850,17 +910,69 @@ function recopilarCambios() {
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   GUARDAR BORRADOR
+   GUARDADO AUTOMÁTICO (debounce + cola secuencial)
 ═══════════════════════════════════════════════════════════════ */
-async function guardarBorrador() {
+let _autoTimer = null;
+let _autoEnCurso = false;
+let _autoPendiente = false;
+let _autoCancelado = false;
+
+function _setEstadoGuardado(estado) {
   const btn      = document.getElementById('btn-borrador');
   const btnIcon  = document.getElementById('btn-borrador-icon');
   const btnLabel = document.getElementById('btn-borrador-label');
+  if (!btn || !btnIcon || !btnLabel) return;
 
-  btn.disabled = true;
-  btnIcon.textContent  = '⏳';
-  btnLabel.textContent = 'Guardando...';
+  const base = 'px-4 py-2.5 rounded-xl border font-semibold text-sm transition shadow-sm flex items-center gap-2';
+  if (estado === 'pendiente' || estado === 'guardando') {
+    btn.className = `${base} border-slate-300 bg-white text-slate-600`;
+    btnIcon.textContent = '⏳';
+    btnLabel.textContent = 'Guardando...';
+  } else if (estado === 'guardado') {
+    const ahora = new Date();
+    const hh = String(ahora.getHours()).padStart(2, '0');
+    const mm = String(ahora.getMinutes()).padStart(2, '0');
+    btn.className = `${base} border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100`;
+    btnIcon.textContent = '✅';
+    btnLabel.textContent = `Guardado ${hh}:${mm}`;
+  } else if (estado === 'error') {
+    btn.className = `${base} border-red-300 bg-red-50 text-red-700 hover:bg-red-100`;
+    btnIcon.textContent = '⚠️';
+    btnLabel.textContent = 'Error al guardar (reintentar)';
+  } else {
+    btn.className = `${base} border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100`;
+    btnIcon.textContent = '☁️';
+    btnLabel.textContent = 'Guardado automático';
+  }
+}
 
+function cancelarAutoguardado() {
+  if (_autoTimer) {
+    clearTimeout(_autoTimer);
+    _autoTimer = null;
+  }
+  _autoPendiente = false;
+  _autoCancelado = true;
+}
+
+function programarAutoguardado(inmediato = false) {
+  if (_autoCancelado) return;
+  if (_autoTimer) clearTimeout(_autoTimer);
+  _setEstadoGuardado('pendiente');
+  _autoTimer = setTimeout(() => {
+    _autoTimer = null;
+    autoguardarAhora();
+  }, inmediato ? 150 : 450);
+}
+
+async function autoguardarAhora() {
+  if (_autoCancelado) return;
+  if (_autoEnCurso) {
+    _autoPendiente = true;
+    return;
+  }
+  _autoEnCurso = true;
+  _setEstadoGuardado('guardando');
   try {
     const resp = await fetch('/api/programa/guardar_borrador', {
       method:  'POST',
@@ -868,32 +980,67 @@ async function guardarBorrador() {
       body:    JSON.stringify({ cambios: recopilarCambios(), banner_color: colorBanner() }),
     });
     const data = await resp.json();
-    if (data.ok) {
-      btnIcon.textContent  = '✅';
-      btnLabel.textContent = 'Borrador guardado';
-      setTimeout(() => {
-        btnIcon.textContent  = '💾';
-        btnLabel.textContent = 'Guardar Borrador';
-      }, 2500);
-    } else {
-      alert('Error al guardar borrador:\n' + data.error);
-      btnIcon.textContent  = '💾';
-      btnLabel.textContent = 'Guardar Borrador';
-    }
+    if (!data.ok) throw new Error(data.error || 'Error al guardar');
+    if (!_autoPendiente) _setEstadoGuardado('guardado');
   } catch (err) {
-    alert('Error de conexión: ' + err.message);
-    btnIcon.textContent  = '💾';
-    btnLabel.textContent = 'Guardar Borrador';
+    console.warn('Error en autoguardado:', err);
+    _setEstadoGuardado('error');
   } finally {
-    btn.disabled = false;
+    _autoEnCurso = false;
+    if (_autoPendiente && !_autoCancelado) {
+      _autoPendiente = false;
+      autoguardarAhora();
+    }
   }
 }
+
+function guardarBorrador() {
+  if (_autoTimer) {
+    clearTimeout(_autoTimer);
+    _autoTimer = null;
+  }
+  _autoCancelado = false;
+  return autoguardarAhora();
+}
+
+function _enviarBeaconSiPendiente() {
+  if (_autoCancelado) return;
+  if (_autoTimer === null && !_autoPendiente) return;
+  if (_autoTimer) {
+    clearTimeout(_autoTimer);
+    _autoTimer = null;
+  }
+  if (!navigator.sendBeacon) return;
+  const payload = JSON.stringify({ cambios: recopilarCambios(), banner_color: colorBanner() });
+  navigator.sendBeacon(
+    '/api/programa/guardar_borrador',
+    new Blob([payload], { type: 'application/json' }),
+  );
+}
+
+window.addEventListener('pagehide', _enviarBeaconSiPendiente);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') _enviarBeaconSiPendiente();
+});
+
+// Autoguardar cualquier edición de texto/select dentro de la tabla (limpieza, duraciones, etc.)
+document.getElementById('tabla-wrap').addEventListener('input', e => {
+  if (e.target.matches('input.slot-value, textarea.slot-value')) {
+    programarAutoguardado(false);
+  }
+});
+document.getElementById('tabla-wrap').addEventListener('change', e => {
+  if (e.target.matches('select.slot-value')) {
+    programarAutoguardado(true);
+  }
+});
 
 /* ═══════════════════════════════════════════════════════════════
    DESCARTAR BORRADOR (EMPEZAR DE NUEVO)
 ═══════════════════════════════════════════════════════════════ */
 async function descartarBorrador() {
   if (!confirm('¿Empezar de nuevo? Se descartará el borrador y se generará una propuesta automática limpia.')) return;
+  cancelarAutoguardado();
   try {
     await fetch('/api/programa/descartar_borrador', { method: 'POST' });
   } catch (_) {}
@@ -912,6 +1059,7 @@ async function generarMes() {
     ? '\n\n⚠️ La guía de ese mes aún no está publicada: solo se asignará la logística.'
     : '';
   if (!confirm(`¿Generar el programa de ${nombreMes(mes)}? Se descartará el borrador actual.${aviso}`)) return;
+  cancelarAutoguardado();
   try {
     await fetch('/api/programa/descartar_borrador', { method: 'POST' });
   } catch (_) {}
@@ -922,6 +1070,10 @@ async function generarMes() {
    GENERAR IMAGEN FINAL
 ═══════════════════════════════════════════════════════════════ */
 async function generarImagen() {
+  if (_autoTimer) {
+    clearTimeout(_autoTimer);
+    _autoTimer = null;
+  }
   const btn      = document.getElementById('btn-generar');
   const btnIcon  = document.getElementById('btn-icon');
   const btnLabel = document.getElementById('btn-label');
@@ -1077,9 +1229,10 @@ function removeSlot(selectorDiv, event) {
     selectorDiv.remove();
   }
 
-  // Actualizar indicadores de duplicados
+  // Actualizar indicadores de duplicados y autoguardar
   const si = fieldId.split('|')[0];
   verificarDuplicados(si);
+  programarAutoguardado(true);
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -1197,7 +1350,7 @@ function colorBanner() {
   return document.getElementById('input-color').value;
 }
 
-function elegirColor(color) {
+function elegirColor(color, guardar = true) {
   document.getElementById('input-color').value = color;
   document.querySelectorAll('.th-semana').forEach(th => th.style.background = color);
   document.getElementById('th-asignacion').style.background =
@@ -1209,14 +1362,19 @@ function elegirColor(color) {
     b.classList.toggle('ring-slate-500', activo);
   });
   pintarAsambleas();
+  if (guardar) programarAutoguardado(false);
 }
-elegirColor(colorBanner());
+elegirColor(colorBanner(), false);
 
 /* ═══════════════════════════════════════════════════════════════
    FILA DE LIMPIEZA OPCIONAL (el programa recuerda la elección)
 ═══════════════════════════════════════════════════════════════ */
 async function guardarYRecargar(antesDeRecargar) {
   // Guarda los cambios de la tabla, aplica `antesDeRecargar` y recarga
+  if (_autoTimer) {
+    clearTimeout(_autoTimer);
+    _autoTimer = null;
+  }
   await fetch('/api/programa/guardar_borrador', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ cambios: recopilarCambios(), banner_color: colorBanner() }),
@@ -1282,6 +1440,7 @@ async function toggleAsamblea(btn) {
   const activa = input.value !== '1';
   input.value  = activa ? '1' : '';
   pintarAsambleas();
+  programarAutoguardado(true);
   try {   // se recuerda para cuando se vuelva a generar el mes
     await fetch('/api/asamblea', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1327,6 +1486,8 @@ function abrirModal(id) {
 /* ═══════════════════════════════════════════════════════════════
    ATALAYA SUPLENTE (excepción anual en fin de semana)
 ═══════════════════════════════════════════════════════════════ */
+const TITULAR_ATALAYA = {{ titular_atalaya|tojson }};
+
 function poblarSelectAtalaya(valorFijo) {
   const sel = document.getElementById('atalaya-persona');
   const todos = document.getElementById('atalaya-todos').checked;
@@ -1340,11 +1501,110 @@ function poblarSelectAtalaya(valorFijo) {
   }
   lista = lista.slice().sort((a, b) => a.nombre.localeCompare(b.nombre));
 
-  sel.innerHTML = '<option value="">— Titular normal (sin suplente) —</option>' +
+  const etqTitular = TITULAR_ATALAYA
+    ? `— Titular normal (${TITULAR_ATALAYA}) —`
+    : '— Sin suplente —';
+  sel.innerHTML = `<option value="">${etqTitular}</option>` +
     lista.map(p => {
       const esc = p.nombre.replace(/"/g, '&quot;');
       return `<option value="${esc}" ${p.nombre === actual ? 'selected' : ''}>${p.nombre}</option>`;
     }).join('');
+}
+
+async function ocultarFilaAtalaya() {
+  if (!confirm('¿Ocultar la fila de Conductor Atalaya en este mes y volver al modo normal?')) return;
+  try {
+    await guardarYRecargar(() => fetch('/api/atalaya', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accion: 'ocultar' }),
+    }));
+  } catch (e) {
+    alert('No se pudo ocultar la fila: ' + e.message);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   SIDE VIEW SEMANAL DE LA GUÍA (local desde cache_guias / input_html)
+═══════════════════════════════════════════════════════════════ */
+const GUIA_SEMANAS = {{ guia_semanas|tojson }};
+let _guiaSemanaActiva = GUIA_SEMANAS.length ? GUIA_SEMANAS[0].lunes : '';
+let _guiaAnchoGrande = false;
+
+function _renderTabsGuia() {
+  const cont = document.getElementById('guia-tabs');
+  if (!cont) return;
+  cont.innerHTML = GUIA_SEMANAS.map((s, i) => {
+    const activa = s.lunes === _guiaSemanaActiva;
+    const cls = activa
+      ? 'bg-sky-700 text-white border-sky-700'
+      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50';
+    return `<button type="button" onclick="abrirGuiaSemana('${s.lunes}')"
+                    class="px-2.5 py-1 rounded-lg border text-xs font-bold whitespace-nowrap transition ${cls}">
+              Sem ${i + 1}
+            </button>`;
+  }).join('');
+}
+
+function abrirGuiaSemana(lunes) {
+  const panel = document.getElementById('panel-guia');
+  const main = document.getElementById('main-container');
+  const btn = document.getElementById('btn-side-guia');
+  const sem = GUIA_SEMANAS.find(s => s.lunes === lunes) || GUIA_SEMANAS[0];
+  if (!sem) return;
+
+  _guiaSemanaActiva = sem.lunes;
+  panel.classList.remove('hidden');
+  if (main) {
+    main.classList.remove('max-w-screen-xl');
+    main.classList.add('max-w-[98vw]');
+  }
+  if (btn) btn.textContent = '📖 Ocultar guía';
+
+  document.getElementById('guia-rango-label').textContent = sem.rango;
+  document.getElementById('guia-link-wol').href = sem.url_wol;
+  document.getElementById('guia-link-jw').href = sem.url_jw;
+  const iframe = document.getElementById('iframe-guia');
+  const destino = `/guia/${encodeURIComponent(sem.lunes)}`;
+  if (!iframe.getAttribute('src') || !iframe.getAttribute('src').endsWith(destino)) {
+    iframe.setAttribute('src', destino);
+  }
+  _renderTabsGuia();
+  setTimeout(pintarAsambleas, 50);
+}
+
+function cerrarSideGuia() {
+  const panel = document.getElementById('panel-guia');
+  const main = document.getElementById('main-container');
+  const btn = document.getElementById('btn-side-guia');
+  panel.classList.add('hidden');
+  if (main) {
+    main.classList.remove('max-w-[98vw]');
+    main.classList.add('max-w-screen-xl');
+  }
+  if (btn) btn.textContent = '📖 Ver guía';
+  setTimeout(pintarAsambleas, 50);
+}
+
+function toggleSideGuia() {
+  const panel = document.getElementById('panel-guia');
+  if (panel.classList.contains('hidden')) {
+    abrirGuiaSemana(_guiaSemanaActiva);
+  } else {
+    cerrarSideGuia();
+  }
+}
+
+function toggleAnchoGuia() {
+  const panel = document.getElementById('panel-guia');
+  _guiaAnchoGrande = !_guiaAnchoGrande;
+  if (_guiaAnchoGrande) {
+    panel.classList.remove('lg:w-[440px]', 'xl:w-[500px]');
+    panel.classList.add('lg:w-[620px]', 'xl:w-[720px]');
+  } else {
+    panel.classList.remove('lg:w-[620px]', 'xl:w-[720px]');
+    panel.classList.add('lg:w-[440px]', 'xl:w-[500px]');
+  }
+  setTimeout(pintarAsambleas, 50);
 }
 
 function cargarSuplenteActual() {
@@ -1384,6 +1644,7 @@ function aplicarEspecial() {
   if (!base || !texto) return;
   mostrarEspecial(document.querySelector(`.celda-limpieza[data-base="${base}"]`), texto);
   cerrarModal('modal-especial');
+  programarAutoguardado(true);
 }
 
 // Al cambiar el grupo se sincronizan leve y profunda en ambos sentidos y se
@@ -1403,6 +1664,7 @@ function cambiarGrupoLimpieza(select) {
     : base.replace(/\|fds$/, '|es');
   const otroSel = document.querySelector(`[data-field-id="${otroBase}|grupo"]`);
   if (otroSel && [...otroSel.options].some(o => o.value === grupo)) poner(otroBase, otroSel);
+  programarAutoguardado(true);
 }
 
 // Intercambia con 1 clic el encargado de leve y profunda de la misma semana.
@@ -1418,10 +1680,12 @@ function intercambiarLimpieza(btn) {
   const tmp = encEs.value;
   encEs.value = encFds.value;
   encFds.value = tmp;
+  programarAutoguardado(true);
 }
 
 function quitarEspecial(btn) {
   mostrarEspecial(btn.closest('.celda-limpieza'), '');
+  programarAutoguardado(true);
 }
 
 const CFG_LIMPIEZA = {{ cfg_limpieza|tojson }};

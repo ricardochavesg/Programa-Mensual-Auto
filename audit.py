@@ -194,9 +194,12 @@ class Auditoria:
             # R6 — Roles reales y estado activo
             self._r6_roles_y_estado(rango, es + fd)
 
-            # Actualizar estado para siguiente iteración
+            # Actualizar estado para siguiente iteración (Conductor_Atalaya no descansa en FDS)
             personas_es_anterior = {n for n, r in es if n and r not in ROLES_SIN_DESCANSO}
-            personas_fds_anterior = {n for n, r in fd if n and r not in ROLES_SIN_DESCANSO}
+            personas_fds_anterior = {
+                n for n, r in fd
+                if n and r not in ROLES_SIN_DESCANSO and r != "Conductor_Atalaya"
+            }
 
     # ─────────────────────────────────────────────────────────────────────────
     # R1 — Celdas vacías
@@ -263,7 +266,7 @@ class Auditoria:
         for nombre, rol in asignaciones:
             if not nombre or nombre not in personas_anterior:
                 continue
-            if rol in ROLES_SIN_DESCANSO:
+            if rol in ROLES_SIN_DESCANSO or rol == "Conductor_Atalaya":
                 continue   # Exento
             errores.append((nombre, rol))
 

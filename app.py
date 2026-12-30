@@ -105,6 +105,14 @@ def _extra_slots(
     return slots
 
 
+def _titular_atalaya(personal: list[dict]) -> str:
+    """Devuelve el nombre de la primera persona activa con rol Conductor_Atalaya."""
+    return next(
+        (p["nombre"] for p in personal if p["activo"] and "Conductor_Atalaya" in p["roles"]),
+        "",
+    )
+
+
 def _construir_tabla_editable(programa: dict, personal: list[dict]) -> dict:
     """
     Devuelve la estructura de filas consumida por editar.html,
@@ -300,15 +308,15 @@ def _construir_tabla_editable(programa: dict, personal: list[dict]) -> dict:
             ])
         add("fin_de_semana", emo, 0, lbl, celdas)
         if key == "presidente" and hay_atalaya:
+            titular_at = _titular_atalaya(personal)
             celdas_at = []
             for si, s in enumerate(semanas):
                 lst_at = s["asignaciones"].get("fin_de_semana", {}).get("atalaya") or []
-                nombre_at = lst_at[0] if lst_at else None
-                if nombre_at:
-                    celdas_at.append([_mk_slot(si, "fin_de_semana", "atalaya", "0",
-                                               nombre_at, personal_map, "Libro")])
-                else:
-                    celdas_at.append([{"sin_parte": True, "rol": ""}])
+                nombre_at = (lst_at[0] if lst_at else None) or (
+                    None if s.get("asamblea") else (titular_at or None)
+                )
+                celdas_at.append([_mk_slot(si, "fin_de_semana", "atalaya", "0",
+                                           nombre_at, personal_map, "Libro")])
             add("fin_de_semana", "📖", 0, "Conductor Atalaya", celdas_at)
 
     add_limpieza("fds", "Limpieza profunda")
@@ -540,6 +548,21 @@ def editar():
             }
             for h, s in zip(tabla["headers"], programa.get("semanas", []))
         ],
+        titular_atalaya=_titular_atalaya(personal),
+        hay_atalaya=any(
+            bool((s["asignaciones"].get("fin_de_semana", {}).get("atalaya") or [None])[0])
+            for s in programa.get("semanas", [])
+        ),
+        guia_semanas=[
+            {
+                "lunes": h["lunes"],
+                "fecha": h["fecha"],
+                "rango": h["rango"],
+                "url_wol": guia.url_semana(date.fromisoformat(h["lunes"])),
+                "url_jw": guia.urls_cuadernillo_jw(date.fromisoformat(h["lunes"]))[0],
+            }
+            for h in tabla["headers"] if h["lunes"]
+        ],
         dia_fds=config.leer()["dia_fds"],
         dia_reunion=config.leer()["dia_reunion"],
         dias_reunion=list(weekly_parser.DIAS_SEMANA),
@@ -683,40 +706,115 @@ def api_visita():
     return _marcar_semana("semanas_visita")
 
 
+@app.route("/guia/<lunes_iso>")
+def ver_guia(lunes_iso: str):
+    """Sirve la guía semanal sanitizada para el Side View del editor."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", lunes_iso):
+        return "Fecha inválida", 400
+    try:
+        lunes = date.fromisoformat(lunes_iso)
+    except ValueError:
+        return "Fecha inválida", 400
+
+    try:
+        datos = guia.obtener_html_semana(lunes)
+        return render_template(
+            "guia_panel.html",
+            rango=datos["rango"],
+            fuente=datos["fuente"],
+            contenido=datos["html"],
+            url_wol=datos["url_wol"],
+            url_jw=datos["url_jw"],
+            error=None,
+        )
+    except RuntimeError as exc:
+        return render_template(
+            "guia_panel.html",
+            rango=guia.rango_texto(lunes),
+            fuente="",
+            contenido="",
+            url_wol=guia.url_semana(lunes),
+            url_jw=guia.urls_cuadernillo_jw(lunes)[0],
+            error=str(exc),
+        )
+
+
 @app.route("/api/atalaya", methods=["POST"])
 def api_atalaya():
     """
-    Configura o quita el suplente anual del Conductor de La Atalaya en una semana.
-    Solo en los meses donde alguna semana tenga suplente aparece la fila
-    'Conductor Atalaya' en el editor y en la imagen PNG.
+    Configura, cambia u oculta la fila anual 'Conductor Atalaya'.
+    Al activar un suplente en una semana, las demás semanas no-asamblea reciben
+    por defecto al titular (rol Conductor_Atalaya) para no quedar vacías.
     """
     data   = request.get_json(force=True)
+    accion = str(data.get("accion", "")).strip()
+    programa = _estado.get("programa")
+    personal = db.listar_personas()
+    titular = _titular_atalaya(personal)
+    suplentes = dict(config.leer().get("atalaya_suplente") or {})
+
+    if accion == "ocultar":
+        semanas_limpiar = [str(s).strip() for s in data.get("semanas", []) if str(s).strip()]
+        if not semanas_limpiar and programa:
+            semanas_limpiar = [_lunes_semana(s) for s in programa.get("semanas", []) if _lunes_semana(s)]
+        for l_iso in semanas_limpiar:
+            suplentes.pop(l_iso, None)
+        nueva_cfg = config.guardar(atalaya_suplente=suplentes)
+        if programa:
+            for semana in programa.get("semanas", []):
+                if _lunes_semana(semana) in semanas_limpiar:
+                    semana["asignaciones"].get("fin_de_semana", {}).pop("atalaya", None)
+            try:
+                BORRADOR_JSON.write_text(json.dumps(programa, ensure_ascii=False, indent=2),
+                                         encoding="utf-8")
+            except OSError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 500
+        return jsonify({"ok": True, "atalaya_suplente": nueva_cfg["atalaya_suplente"]})
+
     lunes  = str(data.get("semana", "")).strip()
     nombre = str(data.get("nombre", "")).strip()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", lunes):
         return jsonify({"ok": False, "error": "Semana inválida"}), 400
 
-    suplentes = dict(config.leer().get("atalaya_suplente") or {})
-    if nombre:
+    if nombre and nombre != titular:
         suplentes[lunes] = nombre
     else:
         suplentes.pop(lunes, None)
-    nueva_cfg = config.guardar(atalaya_suplente=suplentes)
 
-    programa = _estado.get("programa")
     if programa:
-        for semana in programa.get("semanas", []):
-            if _lunes_semana(semana) == lunes:
+        semanas_prog = programa.get("semanas", [])
+        if nombre:
+            for semana in semanas_prog:
                 fds = semana["asignaciones"].setdefault("fin_de_semana", {})
-                if nombre:
+                if _lunes_semana(semana) == lunes:
                     fds["atalaya"] = [nombre]
-                else:
-                    fds.pop("atalaya", None)
+                elif not semana.get("asamblea") and not (fds.get("atalaya") or [None])[0]:
+                    if titular:
+                        fds["atalaya"] = [titular]
+        else:
+            # Verificar si alguna otra semana del mes sigue teniendo excepción
+            otras_con_sup = [
+                _lunes_semana(s) for s in semanas_prog
+                if _lunes_semana(s) != lunes
+                and _lunes_semana(s) in suplentes
+            ]
+            for semana in semanas_prog:
+                fds = semana["asignaciones"].setdefault("fin_de_semana", {})
+                if _lunes_semana(semana) == lunes:
+                    if otras_con_sup and titular:
+                        fds["atalaya"] = [titular]
+                    else:
+                        fds.pop("atalaya", None)
+            if not otras_con_sup:
+                for semana in semanas_prog:
+                    semana["asignaciones"].get("fin_de_semana", {}).pop("atalaya", None)
         try:
             BORRADOR_JSON.write_text(json.dumps(programa, ensure_ascii=False, indent=2),
                                      encoding="utf-8")
         except OSError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 500
+
+    nueva_cfg = config.guardar(atalaya_suplente=suplentes)
     return jsonify({"ok": True, "atalaya_suplente": nueva_cfg["atalaya_suplente"]})
 
 

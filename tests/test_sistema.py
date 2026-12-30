@@ -962,14 +962,69 @@ def test_atalaya_suplente_excepcion_anual(cliente, entorno):
 
     ctx_con = renderer._normalizar(prog, {}, mostrar_limpieza=True)
     fila_at = next(f for f in ctx_con["filas"] if f["etiqueta"] == "Conductor Atalaya")
-    assert fila_at["celdas"][0][0].get("sin_parte") is True
-    assert fila_at["celdas"][1][0]["nombre"] == "Anciano 05"
+    assert fila_at["celdas"][0][0]["nombre"] == "Anciano 01"   # titular por defecto en otras semanas
+    assert fila_at["celdas"][1][0]["nombre"] == "Anciano 05"   # suplente en semana 2
+    assert fila_at["celdas"][2][0]["nombre"] == "Anciano 01"
 
-    # Quitar suplente oculta la fila nuevamente
+    # En el editor todas las semanas de esa fila son editables
+    personal = app_mod._cargar_personal_con_fotos()
+    tabla = app_mod._construir_tabla_editable(prog, personal)
+    fila_ed = next(f for f in tabla["filas"] if f["etiqueta"] == "Conductor Atalaya")
+    assert fila_ed["celdas"][0][0]["nombre_actual"] == "Anciano 01"
+    assert fila_ed["celdas"][0][0]["rol"] == "Libro"
+    assert fila_ed["celdas"][1][0]["nombre_actual"] == "Anciano 05"
+
+    # Cambiar manualmente otra semana funciona y queda en el borrador
+    r_edit = cliente.post("/api/programa/guardar_borrador",
+                          json={"cambios": {"2|fin_de_semana|atalaya|0": "Anciano 06"}})
+    assert r_edit.get_json()["ok"]
+    assert app_mod._estado["programa"]["semanas"][2]["asignaciones"]["fin_de_semana"]["atalaya"] == ["Anciano 06"]
+
+    # Quitar el único suplente oculta la fila nuevamente
     r_off = cliente.post("/api/atalaya", json={"semana": "2026-11-09", "nombre": ""})
     assert r_off.status_code == 200 and config.leer()["atalaya_suplente"] == {}
     ctx_off = renderer._normalizar(app_mod._estado["programa"], {}, mostrar_limpieza=True)
     assert not any(f["etiqueta"] == "Conductor Atalaya" for f in ctx_off["filas"])
+
+    # También se puede activar y luego ocultar explícitamente con accion='ocultar'
+    cliente.post("/api/atalaya", json={"semana": "2026-11-09", "nombre": "Anciano 05"})
+    r_hide = cliente.post("/api/atalaya", json={"accion": "ocultar"})
+    assert r_hide.status_code == 200 and config.leer()["atalaya_suplente"] == {}
+
+
+def test_side_view_guia_semanal(cliente, entorno):
+    """El editor expone el Side View semanal servido localmente desde /guia/<lunes>."""
+    html_ed = cliente.get("/editar?mes=2026-11").get_data(as_text=True)
+    for marcador in ("panel-guia", "iframe-guia", "toggleSideGuia", "abrirGuiaSemana", "Ver guía"):
+        assert marcador in html_ed
+
+    assert cliente.get("/guia/fecha-mala").status_code == 400
+    assert cliente.get("/guia/2026-99-99").status_code == 400
+
+    r = cliente.get("/guia/2026-11-02")
+    assert r.status_code == 200
+    html_g = r.get_data(as_text=True)
+    assert "TESOROS DE LA BIBLIA" in html_g
+    assert "SEAMOS MEJORES MAESTROS" in html_g
+    assert "NUESTRA VIDA CRISTIANA" in html_g
+    assert "sec-tesoros" in html_g and "sec-maestros" in html_g and "sec-vida" in html_g
+    assert "<script" not in html_g.lower()
+
+
+def test_autoguardado_en_editor(cliente):
+    """El editor incluye autoguardado automático con debounce, cola y sendBeacon."""
+    html = cliente.get("/editar?mes=2026-11").get_data(as_text=True)
+    for marcador in ("Guardado automático", "programarAutoguardado",
+                     "autoguardarAhora", "cancelarAutoguardado", "sendBeacon"):
+        assert marcador in html
+    r = cliente.post("/api/programa/guardar_borrador",
+                     json={"cambios": {"0|entre_semana|zoom|0": "Hermana 01"},
+                           "banner_color": "#075985"})
+    assert r.get_json()["ok"]
+    assert app_mod.BORRADOR_JSON.exists()
+    guardado = json.loads(app_mod.BORRADOR_JSON.read_text(encoding="utf-8"))
+    assert guardado["banner_color"] == "#075985"
+    assert guardado["semanas"][0]["asignaciones"]["entre_semana"]["zoom"] == ["Hermana 01"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────

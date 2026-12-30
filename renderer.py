@@ -410,10 +410,20 @@ def _normalizar(programa: dict, foto_map: dict, mostrar_limpieza: bool = True) -
         n = 2 if key in ("camara", "acomodadores") else 1
         _fila("fin_de_semana", emo, 0, lbl, _celdas_logistica(key, n, True))
         if key == "presidente" and hay_atalaya:
+            try:
+                titular_at = next(
+                    (p["nombre"] for p in db.listar_personas()
+                     if p["activo"] and "Conductor_Atalaya" in p["roles"]),
+                    "",
+                )
+            except Exception:
+                titular_at = ""
             celdas_at = []
             for s in semanas:
                 lst_at = s["asignaciones"].get("fin_de_semana", {}).get("atalaya") or []
-                nombre_at = lst_at[0] if lst_at else None
+                nombre_at = (lst_at[0] if lst_at else None) or (
+                    None if s.get("asamblea") else (titular_at or None)
+                )
                 if nombre_at:
                     celdas_at.append([_persona_celda(nombre_at, foto_map)])
                 else:
